@@ -1,12 +1,13 @@
-# 云幕 CloudVeil v1.3.0
+# 云幕 CloudVeil v1.3.1
 
-[GitHub 仓库](https://github.com/Cosine-Cross/cloudveil) · [v1.3.0 发布包](https://github.com/Cosine-Cross/cloudveil/releases/tag/v1.3.0)
+[GitHub 仓库](https://github.com/Cosine-Cross/cloudveil) · [v1.3.1 发布包](https://github.com/Cosine-Cross/cloudveil/releases/tag/v1.3.1)
 
 > 为网易云音乐桌面客户端接入 **Wallpaper Engine 动态壁纸** 的本地插件。  
 > **v1.2 新增：** 深色主题、逐主题独立配色、强调色/遮罩色/玻璃底色定制、五层透明度、实时硬件编码 **NVENC H.264** 与 **Windows Graphics Capture**。  
 > **v1.2.1 修复：** 校正 WGC BGRA → NVENC 的输入通道映射（此前红蓝颠倒，暖色变蓝灰）；深色主题默认遮罩从 62% 降到 34%，新增可调「壁纸鲜活度 / 色彩增强」。两张视频壁纸已逐张对照原片验收。
 > **v1.2.2 新增：** 原生组件亚克力化——歌名信息条、全局/歌单搜索、次要按钮、卡片/浮层与导航外壳统一为带背景模糊、强调色折射与高光边缘的半透明亚克力材质。
 > **v1.3.0 新增：跨厂商显卡自动检测与切换。** 自动枚举所有 DXGI 硬件适配器，按独显优先选择抓帧 GPU 与最合适的编码后端（NVIDIA NVENC / Intel Quick Sync / AMD AMF / Media Foundation / libx264），不再硬编码 RTX 4060 或 NVIDIA；面板可手动切换并显示实际硬件编码器。
+> **v1.3.1 新增：NVIDIA 零读回流水线 + 内存紧急关闭。** WGC 纹理在 GPU 内经共享 D3D11 纹理、CUDA Graphics Interop 直接交给 NVENC GPU 输入，移除每帧 7 MB 的 Map/NumPy CPU 拷贝与 H2D；面板新增一键紧急关机按钮，系统可用内存过低时自动浮出红色「内存紧张 · 一键关闭云幕」，支持快捷键 `Ctrl+Alt+Shift+Q`。
 
 <p align="center"><img src="docs/preview-appearance.png" width="390" alt="云幕 v1.2.1 深色外观工作室：分层透明度与壁纸鲜活度"></p>
 
@@ -43,6 +44,49 @@
 **在面板切换：** 打开「动态壁纸」面板 →「界面氛围」→「显卡捕获与编码」下拉，含「自动选择（推荐 …）」和每张检测到的 GPU（显示厂商/型号/对应编码器）。下方状态实时显示当前实际运行的 GPU、编码器与硬/软件编码；底部状态栏同步例如 `Intel Quick Sync H.264 · Intel(R) UHD Graphics · 1588 × 1128`。设置持久化为 `gpuAdapter:"auto"|"0"|"1"`、`gpuEncoder:"auto"|"nvenc"|"qsv"|"amf"|"mf"|"x264"`，也可用环境变量 `NCMWE_GPU_ADAPTER` / `NCMWE_GPU_ENCODER` 覆盖。
 
 <p align="center"><img src="docs/preview-gpu-auto.png" width="320" alt="自动选择 NVIDIA RTX 4060 + NVENC"><img src="docs/preview-gpu-intel.png" width="320" alt="手动切换到 Intel UHD Graphics + Quick Sync"></p>
+
+## CPU 优化：NVIDIA 零读回流水线（v1.3.1）
+
+v1.3.0 的 NVENC 虽已在 GPU 编码，但每帧仍经过 `CopyResource → staging → Map → NumPy 行拷贝 → PyNv CPU 输入缓冲 → H2D 上传`。v1.3.1 对 NVIDIA 默认改成 **完全不回读 CPU**：
+
+```text
+WGC frame (D3D11 BGRA8, RTX 4060)
+  → CopyResource → 自己的 D3D11 共享纹理（GPU 内拷贝）
+  → CUDA Graphics Interop 注册一次 → MapResources → 映射 cudaArray
+  → cudaMemcpy2DFromArrayAsync → CUDA 线性设备缓冲（并在 GPU 内复制最后 1 列凑偶宽）
+  → Unmap → PyNvVideoCodec CreateEncoder(..., usecpuinputbuffer=False) → NVENC P6 HQ / CBR30M
+```
+
+CPU 线程只剩驱动提交/事件同步，抓取像素不再经过系统内存上的 NumPy 拷贝或 H2D；worker 的 RSS 同时减少约 13 MB。实现只用 PyNvVideoCodec 自带的 `cudart64_12.dll` 和 ctypes，不需要新装 CUDA Toolkit / torch。若旧驱动或特殊系统不支持互操作，会记录警告并自动回退到 CPU-input NVENC；可用 `NCMWE_NVENC_INPUT=cpu` 强制旧路径作比较。Intel QSV / AMD AMF / Media Foundation / x264 仍走原有通用缓冲路径。
+
+**同一台 RTX 4060 Laptop、同一 Hikari 壁纸、30fps、P6 HQ 30Mbps、窗口可见的配对采样（各 10 秒；原始记录见 `docs/benchmark/03-zero-copy-v1.3.1.json`）：**
+
+| 指标 | v1.3.0 CPU-input NVENC | v1.3.1 CUDA-interop GPU-input | 变化 |
+| --- | ---: | ---: | ---: |
+| Worker 捕获阶段 `readMs`（每帧） | 4.76 ms（反复实测约 4.1–4.8） | **0**（不读回） | 读回移除 |
+| Worker `encodeMs`（含同步/提交，每帧） | 2.71 ms | **2.58 ms**（含全部 GPU 拷贝） | 基本持平 |
+| Worker 每帧 CPU 提交总耗时 | 7.47 ms | **2.58 ms** | **−65.5%** |
+| Python worker 进程 CPU（单逻辑核 %） | 18.7% | **8.9%**（另一次 7.5–9%） | **约 −52%** |
+| Worker 工作集 RSS | 308.4 MB | **295.6 MB** | **−12.8 MB** |
+| 有效帧率 | 28.78 FPS | **29.22 FPS** | 相当（保持 30fps 输出） |
+| 六个相关进程 CPU 合计（单核 %） | 102.9% | 100.0% | 同轮约 −3%，存在调度噪声 |
+
+> 说明：整体 CPU 的大头已是 Chromium/CEF 的 H.264 硬件解码与逐帧合成（测量时 `cloudmusic` GPU+renderer 约 70–79% 单核），这一部分不会因编码器零拷贝而同比下降。另一轮新路径总 CPU 为 83.3%，同版波动明显；确定且可重复的收益是 **worker 自身 CPU 约减半、每帧 CPU 提交时间约降 65%、worker 内存约降 13 MB**。关闭壁纸/插件后原生网易云本机基线约 3.3% 单核，说明这些负载确实来自动态壁纸渲染。
+
+## 内存过高时的一键紧急关闭（v1.3.1）
+
+不等整个插件自然退出，任何时候都可以立即释放整条流水线：
+
+1. **面板右上角电源按钮**（主题切换与 × 之间）——始终可用，一键紧急关闭。悬停红色提示「紧急关闭云幕并释放内存」。
+2. **系统内存紧张时自动浮出的红色按钮**：当 Windows 可用物理内存 ≤ `max(512MB, 总内存×6%)`（16GB 机器默认 960MB）时，右下角动态壁纸胶囊上方自动出现 **「内存紧张 · 一键关闭云幕」**，副标题显示当前可用内存与云幕进程 RSS；点击立即关闭。高于阈值时不打扰；`watch` 区间仅作后台状态，不显示红色按钮。
+3. **快捷键 `Ctrl+Alt+Shift+Q`**（网易云窗口聚焦时任意时刻，即使面板关闭）。
+4. 外部命令行 `stop.cmd` 仍可用（适合界面完全无响应时）。
+
+触发后调用 `POST /api/shutdown`：worker 编码进程结束、GPU/CUDA 资源释放、Wallpaper Engine 私有弹窗关闭、HLS 临时分片删除、daemon 与 CDP/HTTP socket 退出、注入的 `<video>`/hls.js/亚克力 CSS/按钮全部移除，网易云音乐恢复原生界面。**实测通过红色 SOS 按钮触发：API 停止、daemon 与 worker 进程均不存在、`window.__NCMWE_PLUGIN__===null`、`#ncmwe-ui-host` 与 `#ncmwe-backdrop` 已移除、根节点恢复原生。**
+
+内存遥测（`GET /api/state` → `memory`）：`totalMB` / `availableMB`、`pressure: normal|watch|high`、`thresholdMB`、`daemonRSSMB`、`workerRSSMB`、`workerPeakRSSMB`、`pluginRSSMB`（daemon+worker；不把 Chromium 全部进程算作插件私有）。worker 每 0.5 秒用 Windows `GetProcessMemoryInfo` 上报 RSS/Peak，daemon 实时读取系统可用内存。`NCMWE_MEMORY_LOW_MB` 可覆盖紧急阈值（自动化测试时用大阈值验证过红色按钮出现与一键释放；正式默认按 6% 规则）。这只是手动逃生阀，不会在用户不知情时自动杀插件。
+
+<p align="center"><img src="docs/preview-shutdown.png" width="320" alt="v1.3.1 面板右上角电源紧急关闭按钮"><img src="docs/preview-memory-sos.png" width="320" alt="内存紧张时浮出的红色一键关闭按钮（测试时人为提高阈值触发）"></p>
 
 ## 安装状态（本机参考环境）
 
@@ -101,7 +145,7 @@
 | --- | --- | --- |
 | 抓帧 | GDI `PrintWindow` → 系统内存 | **Windows Graphics Capture**：在所选 DXGI 硬件适配器（NVIDIA / AMD / Intel）上创建 D3D11 设备，直接抓取 Wallpaper Engine 窗口的 BGRA8 纹理；弹窗不在显示器上出现 |
 | 帧传输 | Python ctypes 读回 | D3D11 `CopyResource` 到 staging → Map 读入 NumPy（唯一 CPU 拷贝，约 7 MB/帧） |
-| 编码 | Pillow **软件 JPEG** q82，单线程 | 自动选择：NVIDIA **NVENC**（PyNvVideoCodec P6 HQ / CBR 30 Mbps）；Intel **QSV**、AMD **AMF**（PyAV `h264_qsv/h264_amf`，NV12）；通用 **Media Foundation** 或 **libx264** CPU 回退。WGC 的 B,G,R,A 暂存对应 NVENC 的 **`ARGB`** 输入枚举（已用实际流验证）；PyAV 路径通过 libswscale 转 NV12/YUV420P |
+| 编码 | Pillow **软件 JPEG** q82，单线程 | 自动选择：NVIDIA **NVENC**（PyNvVideoCodec P6 HQ / CBR 30 Mbps；v1.3.1 默认 CUDA Graphics Interop GPU 输入、零 CPU 回读）；Intel **QSV**、AMD **AMF**（PyAV `h264_qsv/h264_amf`，NV12）；通用 **Media Foundation** 或 **libx264** CPU 回退。WGC 的 B,G,R,A 暂存对应 NVENC 的 **`ARGB`** 输入枚举（已用实际流验证）；PyAV 路径通过 libswscale 转 NV12/YUV420P |
 | 封装 | 无（JPEG） | PyAV 19.1.0 将所有后端输出按关键帧分组封装成独立 MPEG-TS 分片 + 动态 HLS 播放列表，持续保留约 8 秒滑窗；时间戳用 QPC 墙钟生成并严格递增 |
 | 页面显示 | `<img>` 原生 MJPEG，CPU/CEF 解码 | **hls.js 1.5.20 + MSE** → `<video>`，Chromium 使用 GPU 硬解；背景层、毛玻璃和 UI 完全不变 |
 | 自动降级 | — | 编码器级：NVENC/QSV/AMF → Media Foundation → libx264；只有 WGC/WinRT 或整个 GPU worker 启动失败时才回到旧 CPU JPEG，状态栏显示 `JPEG (CPU)`；不会黑屏 |
@@ -113,13 +157,15 @@
 ```text
 cloudveil/
 ├─ start.cmd / stop.cmd / status.cmd / install.cmd / uninstall.ps1
-├─ package.json                     v1.3.0
+├─ package.json                     v1.3.1
 ├─ requirements.txt                 GPU Python 依赖精确版本（已安装到 .pydeps/）
 ├─ assets/cloudveil.ico|png         原创云幕图标
 ├─ docs/preview-appearance.png      深色外观工作室：透明度与色彩增强60%
 ├─ docs/preview-acrylic.png          v1.2.2 歌名信息条磨砂亚克力实拍（裁剪）
 ├─ docs/preview-gpu-auto.png         v1.3 自动选择 NVIDIA + NVENC 的面板实拍
 ├─ docs/preview-gpu-intel.png        v1.3 手动选择 Intel UHD + Quick Sync 的实拍
+├─ docs/preview-shutdown.png         v1.3.1 面板电源紧急关闭按钮实拍
+├─ docs/preview-memory-sos.png       v1.3.1 内存紧张 SOS（阈值覆盖测试触发）
 ├─ docs/benchmark-chart.png         优化前后 FPS / CPU 实测对比图
 ├─ docs/benchmark/*.json            优化前后 10 秒采样的原始数据
 ├─ data/config.example.json         默认配置示例（运行时 data/config.json 自动生成，已 gitignore）
@@ -134,7 +180,8 @@ cloudveil/
 │     ├─ plugin.js                  壁纸库、实时 HLS/MJPEG 播放、外观工作室
 │     ├─ hls.min.js / hls.LICENSE.txt  hls.js 1.5.20（Apache-2.0）
 │     └─ ...
-├─ test/config.test.mjs             8 项单元测试（含 GPU 选择持久化/校验）
+├─ src/memory.mjs                   系统内存压力纯函数（normal/watch/high）
+├─ test/config.test.mjs             8 项配置/GPU 选择单测；test/memory.test.mjs 2 项内存阈值单测
 └─ .pydeps/                         本地安装的 WinRT/PyNvVideoCodec/PyAV 等（不进源码包）
 ```
 
@@ -189,7 +236,7 @@ cloudveil/
 - 两张壁纸都做了原始视频 → WGC → H.264 解码 → 页面截图验收：Saya 恢复为金棕/琥珀暖色，烛光、花瓣、肤色正确；Hikari 恢复桃粉、金棕与淡紫层次。Hikari 原画本身极浅、平均饱和仅约 4.4%，所以它不会像 Saya 一样浓烈；想更浓可把色彩增强往上调，想自然可调低，不必改码流。
 - 恢复当前主题默认会把该主题的三色、遮罩、色彩增强、四个透明度恢复到内置值（深色内置粉强调色「夜幕」）。v1.2.2 验收后，本机仍保留面板里的用户选择：Hikari 壁纸、深色、遮罩 34%、色彩增强 60%、blur 0、FPS 60、「深海」蓝色强调色。
 - v1.2.2 亚克力验收：深色歌名信息条 computed style 为径向强调色渐变 + 线性半透明玻璃 + `blur(24px) saturate(1.62) brightness(1.025)`，实拍可见背后壁纸色；首页搜索胶囊为 accent-tinted `rgba(47,157,208,.38→.15)`、`blur(20px) saturate(1.62)`；歌单搜索/次要按钮为 `rgba(47,157,208,.62→.32)` 半透明水晶且截图中透过按钮仍可见壁纸轮廓。切到浅色主题同样验证通过（白/粉玻璃、深色原生文字可读），随后恢复用户深色「深海」。
-- 8 项配置单元测试通过：范围夹取/HEX 规范化、配置往返、旧 v1 迁移、双主题独立记忆、GPU 适配器/编码器选择校验与持久化、真实壁纸发现、公开 API 不泄露本机路径、默认壁纸选择。
+- 10 项单元测试通过（`node --test test/*.test.mjs`）：8 项配置/GPU（范围夹取/HEX、配置往返、旧 v1 迁移、双主题、GPU 适配器/编码器选择、真实壁纸发现、公开 API 不泄路径、默认选择）+ 2 项内存压力阈值（6%/512MB 下限、环境变量覆盖/非法值）。
 - GPU 长稳：WGC+NVENC 连续运行并播放超过 2 分钟；期间定位并修复两个长稳问题：Windows 文件替换竞争（播放列表读取时重试）与 `time.monotonic` 15.6ms 量化导致的重复 PTS（改用高精度 `perf_counter` + 严格递增保护）。修复后无 mux 错误/无 worker 退出。HLS 播放延迟约 1.0–1.3 秒，实时边沿稳定跟随，不会累积漂移。
 - 窗口最小化时 Chromium 自动暂停 `<video>`，hls.js 保持附着并继续接收直播分片；恢复可见时自动跳到直播边沿并继续播放（不销毁/重建会话）。
 - 如果 GPU worker 出错或运行环境缺 `.pydeps`：daemon 自动回退 CPU JPEG（最多一次），UI 状态显示编码路径。
@@ -215,19 +262,19 @@ python -m pip install --target .pydeps -r requirements.txt
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-环境变量：`NCMWE_ENCODER=cpu` 强制旧 CPU 路径用于对比；`NCMWE_GPU_BITRATE=30000000` 调 NVENC CBR 目标；`NCMWE_PYTHON`/`NCMWE_NODE` 指向运行时；`NCMWE_WALLPAPER_ENGINE_DIR` 指定 WE 安装目录。GPU 路径需要 Windows 10 1903+（WGC）、NVIDIA 驱动、`wallpaper64.exe` 运行；不需要 OBS/FFmpeg CLI。
+环境变量：`NCMWE_ENCODER=cpu` 强制旧 PrintWindow+JPEG 路径；`NCMWE_NVENC_INPUT=cpu` 强制旧 CPU-input NVENC 用于 A/B（默认 `cuda` 零读回，互操作失败会自动回退）；`NCMWE_GPU_BITRATE=30000000` 调 NVENC CBR 目标；`NCMWE_MEMORY_LOW_MB` 覆盖 SOS 紧急释放阈值；`NCMWE_GPU_ADAPTER`/`NCMWE_GPU_ENCODER` 覆盖面板选择；`NCMWE_PYTHON`/`NCMWE_NODE` 指向运行时；`NCMWE_WALLPAPER_ENGINE_DIR` 指定 WE 安装目录。GPU 路径需要 Windows 10 1903+（WGC）、NVIDIA/AMD/Intel 相应驱动、`wallpaper64.exe` 运行；不需要 OBS/FFmpeg CLI。
 
 ### HTTP API（本机 127.0.0.1:17654）
 
 | 路径 | 说明 |
 | --- | --- |
-| `GET /api/health` / `GET /api/state` | 存活/完整状态；`gpus[]` 为自动检测的适配器；外观设置之外还含 `gpuAdapter/gpuEncoder`；`status.mode=h264|mjpeg`、实际 `encoder`（NVENC/Quick Sync/AMF/Media Foundation/libx264/JPEG）、`encoderBackend`、`encoderHardware`、`gpu/gpuVendor/adapterId`、`gpu`、`bitrate`、`gop`、`session`、`queuedPackets` 等 |
+| `GET /api/health` / `GET /api/state` | 存活/完整状态；`gpus[]` 自动检测适配器；`memory{totalMB,availableMB,pressure,thresholdMB,daemonRSSMB,workerRSSMB,workerPeakRSSMB,pluginRSSMB}`；外观设置+gpu；`status.mode=h264|mjpeg`、实际 `encoder`、`encoderBackend`、`encoderHardware`、`inputPath`（`cuda-interop`/`cpu-upload`/`cpu-buffer`）、`gpu/gpuVendor/adapterId`、`fps/capturedFrames/queuedPackets`、`readMs/encodeMs/workerRSSMB` 诊断等 |
 | `GET /api/hls/index.m3u8`、`GET /api/hls/seg_NNNNNN.ts` | 动态 HLS 播放列表与 MPEG-TS 分片（无缓存、CORS 仅本机回环） |
 | `GET /api/stream.mjpeg`、`GET /api/frame.jpg` | 仅 CPU fallback 使用 |
 | `GET /api/preview/<id>` | 已发现壁纸的预览图 |
 | `POST /api/select` `{id}`、`POST /api/toggle` `{enabled}` | 切换壁纸 / 暂停恢复 |
 | `POST /api/settings` | 外观：`theme:"dark"|"light"`、`palette`、`opacity`、`tint`、`vivid`、`blur`、`fps`；GPU：`gpuAdapter:"auto"|"0"|"1"…`（`GET /api/state` 的 `gpus[]` 给出可用 id/型号/显存/首选编码器）、`gpuEncoder:"auto"|"nvenc"|"qsv"|"amf"|"mf"|"x264"`。GPU 改动立即重启捕获并重试；当前设置持久化。`status` 返回实际 `encoder/encoderBackend/encoderHardware/gpu/gpuVendor/adapterId/encoderFallbacks`。 |
-| `POST /api/shutdown` | 优雅清理注入、hls.js、video、worker、私有弹窗 |
+| `POST /api/shutdown` | 一键紧急关闭：清理注入、hls.js、video、CUDA/NVENC worker、WE 私有弹窗、HLS 文件并退出 daemon；面板电源、SOS 按钮与快捷键均调用它 |
 
 ## 依赖与版本
 

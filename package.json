@@ -1,6 +1,6 @@
 {
   "name": "cloudveil-netease-wallpaper",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "private": true,
   "description": "云幕 CloudVeil — 在网易云音乐界面中使用 Wallpaper Engine 动态壁纸的本地插件（跨厂商 GPU 自动检测 + WGC/H.264 + 原生亚克力材质）",
   "repository": {

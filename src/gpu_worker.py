@@ -77,6 +77,166 @@ D3D11_CPU_ACCESS_READ = 0x20000
 MAP_READ = 1
 
 
+class PROCESS_MEMORY_COUNTERS(ctypes.Structure):
+    _fields_ = [('cb', wt.DWORD), ('PageFaultCount', wt.DWORD), ('PeakWorkingSetSize', ctypes.c_size_t),
+                ('WorkingSetSize', ctypes.c_size_t), ('QuotaPeakPagedPoolUsage', ctypes.c_size_t),
+                ('QuotaPagedPoolUsage', ctypes.c_size_t), ('QuotaPeakNonPagedPoolUsage', ctypes.c_size_t),
+                ('QuotaNonPagedPoolUsage', ctypes.c_size_t), ('PagefileUsage', ctypes.c_size_t),
+                ('PeakPagefileUsage', ctypes.c_size_t)]
+
+
+def process_memory_mb() -> tuple[float, float]:
+    try:
+        counters = PROCESS_MEMORY_COUNTERS()
+        counters.cb = ctypes.sizeof(counters)
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        psapi = ctypes.WinDLL('psapi', use_last_error=True)
+        kernel.GetCurrentProcess.restype = ctypes.c_void_p
+        psapi.GetProcessMemoryInfo.argtypes = [ctypes.c_void_p, ctypes.POINTER(PROCESS_MEMORY_COUNTERS), wt.DWORD]
+        if psapi.GetProcessMemoryInfo(kernel.GetCurrentProcess(), ctypes.byref(counters), counters.cb):
+            return round(counters.WorkingSetSize / 1048576, 1), round(counters.PeakWorkingSetSize / 1048576, 1)
+    except Exception:
+        pass
+    return 0.0, 0.0
+
+
+class CudaInterop:
+    """Zero-readback bridge from a WGC D3D11 texture to NVENC GPU input.
+
+    WGC's internal pool textures cannot be registered with CUDA directly. We
+    CopyResource them (GPU-only) into one shared D3D11 texture registered once
+    with CUDA Graphics Interop, copy the mapped array into a CUDA linear buffer
+    with cudaMemcpy2DFromArrayAsync, then hand that device buffer straight to
+    PyNvVideoCodec's GPU-input NVENC mode. The captured pixels never cross the
+    CPU bus and no NumPy row copy / H2D upload is needed.
+    """
+
+    def __init__(self, width: int, height: int, enc_width: int, enc_height: int, device, context, nv_ordinal: int):
+        import ctypes as C
+        self.C = C
+        self.width, self.height, self.enc_w, self.enc_h = width, height, enc_width, enc_height
+        self.shared = C.c_void_p()
+        self.device_ptr = C.c_void_p()
+        self.resource = C.c_void_p()
+        self.mapped = False
+        self.registered = False
+        self.closed = False
+        try:
+            dll = C.WinDLL(str(Path(nv.__file__).resolve().parent / 'cudart64_12.dll'))
+            self.dll = dll
+
+            def decl(name, restype, *args):
+                fn = getattr(dll, name)
+                fn.restype = restype
+                fn.argtypes = list(args)
+                return fn
+
+            A, pv, sz = C.c_int, C.c_void_p, C.c_size_t
+            self.set_device = decl('cudaSetDevice', A, C.c_int)
+            self.malloc = decl('cudaMalloc', A, C.POINTER(pv), sz)
+            self.free = decl('cudaFree', A, pv)
+            self.reg = decl('cudaGraphicsD3D11RegisterResource', A, C.POINTER(pv), pv, C.c_uint)
+            self.unreg = decl('cudaGraphicsUnregisterResource', A, pv)
+            self.map = decl('cudaGraphicsMapResources', A, C.c_int, C.POINTER(pv), pv)
+            self.unmap = decl('cudaGraphicsUnmapResources', A, C.c_int, C.POINTER(pv), pv)
+            self.get_array = decl('cudaGraphicsSubResourceGetMappedArray', A, C.POINTER(pv), pv, C.c_uint, C.c_uint)
+            self.copy_from_array = decl('cudaMemcpy2DFromArrayAsync', A, pv, sz, pv, sz, sz, sz, sz, C.c_int, pv)
+            self.copy_2d = decl('cudaMemcpy2DAsync', A, pv, sz, pv, sz, sz, sz, C.c_int, pv)
+            self.memset_2d = decl('cudaMemset2DAsync', A, pv, sz, C.c_int, sz, sz, pv)
+            self.device_sync = decl('cudaDeviceSynchronize', A)
+            self.error_string = decl('cudaGetErrorString', C.c_char_p, A)
+            self._check(self.set_device(nv_ordinal), 'cudaSetDevice')
+            self._check(self.malloc(C.byref(self.device_ptr), enc_width * enc_height * 4), 'cudaMalloc')
+            # Our own D3D11 shared texture: BGRA8, default usage, SRV+RT bind,
+            # MISC_SHARED so CUDA can register it. WGC internal textures are
+            # not CUDA-registerable (cudaErrorInvalidResourceHandle 400).
+            sdesc = D3D11_TEXTURE2D_DESC(width, height, 1, 1, 87, 1, 0, 0, 0x28, 0, 0x2)
+            check(vt(device, 5, ctypes.c_long, ctypes.POINTER(D3D11_TEXTURE2D_DESC), ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(device, ctypes.byref(sdesc), None, ctypes.byref(self.shared)), 'CreateTexture2D CUDA shared')
+            self._check(self.reg(C.byref(self.resource), self.shared, 0), 'cudaGraphicsD3D11RegisterResource')
+            self.registered = True
+            self.device_sync()
+            self.device = device
+            self.context = context
+            self.nv_frame = NvGpuInputFrame(enc_width, enc_height, self.device_ptr.value)
+        except Exception:
+            self.close()
+            raise
+
+    def _check(self, rc: int, what: str):
+        if rc:
+            try:
+                message = self.error_string(rc).decode('utf-8', 'replace')
+            except Exception:
+                message = str(rc)
+            raise RuntimeError(f'{what} failed (CUDA {rc}: {message})')
+
+    def submit(self, texture: int):
+        C = self.C
+        # Entirely on the GPU: WGC frame -> shared texture -> CUDA mapped array
+        # -> linear CUDA buffer, with the odd padded column duplicated.
+        vt(self.context, 47, None, ctypes.c_void_p, ctypes.c_void_p)(self.context, self.shared, ctypes.c_void_p(texture))
+        self._check(self.map(1, C.byref(self.resource), None), 'cudaGraphicsMapResources')
+        self.mapped = True
+        try:
+            cuda_array = C.c_void_p()
+            self._check(self.get_array(C.byref(cuda_array), self.resource, 0, 0), 'cudaGraphicsSubResourceGetMappedArray')
+            self._check(self.copy_from_array(self.device_ptr, self.enc_w * 4, cuda_array, 0, 0, self.width * 4, self.height, 3, None), 'cudaMemcpy2DFromArrayAsync')
+            rc = self.copy_2d(ctypes.c_void_p(self.device_ptr.value + (self.enc_w - 1) * 4), self.enc_w * 4,
+                              ctypes.c_void_p(self.device_ptr.value + (self.width - 1) * 4), self.enc_w * 4, 4, self.height, 3, None)
+            if rc:
+                self._check(self.memset_2d(ctypes.c_void_p(self.device_ptr.value + (self.enc_w - 1) * 4), self.enc_w * 4, 0, 4, self.height, None), 'pad CUDA column')
+        finally:
+            self._check(self.unmap(1, C.byref(self.resource), None), 'cudaGraphicsUnmapResources')
+            self.mapped = False
+        self._check(self.device_sync(), 'cudaDeviceSynchronize')
+        return self.nv_frame
+
+    def submit_wgc_frame(self, frame):
+        surface = frame.surface
+        raw = interface_pointer(surface)
+        access = ctypes.c_void_p()
+        check(vt(raw, 0, ctypes.c_long, ctypes.POINTER(GUID), ctypes.POINTER(ctypes.c_void_p))(raw, ctypes.byref(IID_IDirect3DDxgiInterfaceAccess), ctypes.byref(access)), 'QI IDirect3DDxgiInterfaceAccess')
+        tex = ctypes.c_void_p()
+        try:
+            try:
+                check(vt(access, 3, ctypes.c_long, ctypes.POINTER(GUID), ctypes.POINTER(ctypes.c_void_p))(access, ctypes.byref(IID_ID3D11Texture2D), ctypes.byref(tex)), 'GetInterface ID3D11Texture2D')
+            finally:
+                release(access)
+            return self.submit(tex.value)
+        finally:
+            release(tex)
+            try:
+                surface.close()
+            except Exception:
+                pass
+
+    def close(self):
+        if getattr(self, 'closed', True):
+            return
+        self.closed = True
+        try:
+            if self.registered:
+                self.unreg(self.resource)
+                self.registered = False
+            if self.device_ptr.value:
+                self.free(self.device_ptr)
+                self.device_ptr = ctypes.c_void_p()
+            if self.shared.value:
+                release(self.shared)
+                self.shared = ctypes.c_void_p()
+        except Exception:
+            pass
+
+
+class NvGpuInputFrame:
+    """Object exposing CUDA Array Interface for PyNvVideoCodec GPU input mode."""
+    def __init__(self, width: int, height: int, device_ptr: int):
+        self.__cuda_array_interface__ = {'shape': (height, width, 4), 'strides': (width * 4, 4, 1), 'typestr': '|u1', 'data': (int(device_ptr), False), 'version': 3}
+
+    def cuda(self):
+        return self
+
+
 def log(line: str) -> None:
     print(line, file=sys.stderr, flush=True)
 
@@ -263,6 +423,9 @@ class GpuPipeline:
         self.pending_input = 0
         self.last_stats_at = self.started
         self.last_stats_frames = 0
+        self.profile_read = 0.0
+        self.profile_encode = 0.0
+        self.profile_frames = 0
         self.min_interval = 1.0 / self.fps
         self.frame_credit = self.min_interval
         self.last_arrival = None
@@ -272,6 +435,7 @@ class GpuPipeline:
         self.template_stream = None
         self.staging = None
         self.source_texture = None
+        self.cuda_interop = None
         self._init_d3d(gpu_index)
         self._init_encoder()
 
@@ -325,16 +489,30 @@ class GpuPipeline:
     def _init_nvenc(self):
         if nv is None:
             raise RuntimeError('PyNvVideoCodec/NVIDIA runtime unavailable: ' + str(NV_IMPORT_ERROR))
-        self.encoder = nv.CreateEncoder(
-            self.enc_w, self.enc_h, 'ARGB', True, gpu_id=self.nv_ordinal,
-            # WGC staging is B,G,R,A. PyNvVideoCodec names that input layout
-            # "ARGB"; "ABGR" swaps red/blue. P6 + HQ fullres is preferred on
-            # every NVIDIA GPU with NVENC (GTX 10xx and newer).
-            codec='h264', preset='P6', tuning_info='high_quality', rc='cbr',
-            fps=self.fps, gop=self.gop, bf=0,
-            bitrate=self.bitrate, maxbitrate=self.bitrate, vbvbufsize=max(2_000_000, self.bitrate // 2),
-            multipass='fullres',
-        )
+        kwargs = dict(codec='h264', preset='P6', tuning_info='high_quality', rc='cbr',
+                      fps=self.fps, gop=self.gop, bf=0, bitrate=self.bitrate, maxbitrate=self.bitrate,
+                      vbvbufsize=max(2_000_000, self.bitrate // 2), multipass='fullres')
+        # Preferred NVIDIA path: pixels stay on the GPU from WGC through NVENC.
+        # The CPU only submits driver calls (~1 ms/frame instead of staging
+        # Map + NumPy copy + H2D upload). Set NCMWE_NVENC_INPUT=cpu to compare
+        # or work around unusual drivers.
+        input_mode = os.environ.get('NCMWE_NVENC_INPUT', 'cuda').lower()
+        if input_mode not in ('cpu', 'host'):
+            try:
+                bridge = CudaInterop(self.source_w, self.source_h, self.enc_w, self.enc_h, self.device, self.context, self.nv_ordinal)
+                try:
+                    self.encoder = nv.CreateEncoder(self.enc_w, self.enc_h, 'ARGB', False, gpu_id=self.nv_ordinal, **kwargs)
+                except Exception:
+                    bridge.close()
+                    raise
+                self.cuda_interop = bridge
+                self.nvenc_input = 'cuda-interop'
+            except Exception as exc:
+                log(f'WARN NVENC GPU input unavailable ({exc}); using CPU-input NVENC')
+                self.cuda_interop = None
+        if self.cuda_interop is None:
+            self.encoder = nv.CreateEncoder(self.enc_w, self.enc_h, 'ARGB', True, gpu_id=self.nv_ordinal, **kwargs)
+            self.nvenc_input = 'cpu-upload'
         import io
         self.sequence_params = bytes(self.encoder.GetSequenceParams())
         self.template = av.open(io.BytesIO(self.sequence_params), format='h264')
@@ -423,13 +601,14 @@ class GpuPipeline:
         log('READY ' + json.dumps({'sourceWidth': self.source_w, 'sourceHeight': self.source_h, 'width': self.enc_w, 'height': self.enc_h,
                                    'gpu': self.gpu_name, 'gpuVendor': self.gpu_vendor, 'adapterId': self.adapter['id'],
                                    'encoder': self.encoder_label, 'backend': self.encoder_backend, 'hardwareEncode': self.encoder_hardware,
+                                   'inputPath': self.nvenc_input if self.encoder_kind == 'nvenc' else ('cpu-buffer' if self.encoder_backend == 'qsv' else 'system-buffer'),
                                    'preset': self.encoder_preset, 'bitrate': self.bitrate, 'capture': 'Windows.Graphics.Capture (D3D11)',
                                    'fps': self.fps, 'gop': self.gop, 'encoderFallbacks': errors}))
 
     def _wrap_pyav_packet(self, packet) -> dict:
         return {'data': bytes(packet), 'picture_type': 3 if packet.is_keyframe else 0}
 
-    def _encode_frame(self, arrival: float) -> list:
+    def _encode_frame(self, arrival: float, frame_data=None, gpu_frame=None) -> list:
         """Submit one captured frame; return encoded packets (possibly empty)."""
         self.frames_in += 1
         # Strictly increasing presentation timestamps are mandatory for
@@ -440,6 +619,8 @@ class GpuPipeline:
         if self.encoder_kind == 'nvenc':
             pic = nv.NV_ENC_PIC_PARAMS()
             pic.inputTimeStamp = self.frames_in - 1
+            if self.cuda_interop is not None:
+                return self.encoder.Encode(self.cuda_interop.submit_wgc_frame(gpu_frame), pic)
             return self.encoder.Encode(self.pad_flat, pic)
         frame = av.VideoFrame.from_ndarray(self.pad_buf, format='bgra')
         if self.pyav_pix != 'bgra':
@@ -633,21 +814,40 @@ class GpuPipeline:
                         pass
                     continue
                 self.frame_credit = max(0.0, self.frame_credit - self.min_interval)
-                try:
-                    frame_data = self._read_frame(frame)
-                finally:
+                if self.cuda_interop is not None:
+                    # Zero-readback path: the WGC frame is consumed straight on
+                    # the GPU. No staging texture, Map, NumPy copy or H2D.
+                    encode_started = time.perf_counter()
                     try:
-                        frame.close()
-                    except Exception:
-                        pass
-                packets = self._encode_frame(arrival)
+                        packets = self._encode_frame(arrival, gpu_frame=frame)
+                    finally:
+                        try:
+                            frame.close()
+                        except Exception:
+                            pass
+                    self.profile_encode += time.perf_counter() - encode_started
+                else:
+                    read_started = time.perf_counter()
+                    try:
+                        frame_data = self._read_frame(frame)
+                    finally:
+                        try:
+                            frame.close()
+                        except Exception:
+                            pass
+                    encode_started = time.perf_counter()
+                    packets = self._encode_frame(arrival, frame_data=frame_data)
+                    self.profile_read += encode_started - read_started
+                    self.profile_encode += time.perf_counter() - encode_started
+                self.profile_frames += 1
                 if packets:
                     self._consume_encoded(packets)
                 now = time.perf_counter()
                 if now - self.last_stats_at >= 0.5:
                     elapsed = now - self.last_stats_at
                     produced = self.frames_out - self.last_stats_frames
-                    log('STATS ' + json.dumps({'fps': round(produced / elapsed, 1), 'frames': self.frames_out, 'captured': self.frames_in, 'skipped': self.frames_skipped, 'segments': self.next_seq, 'queuedPackets': len(self.current_packets), 'lastSegmentBytes': self.segments[-1]['bytes'] if self.segments else 0}))
+                    rss, peak = process_memory_mb()
+                    log('STATS ' + json.dumps({'fps': round(produced / elapsed, 1), 'frames': self.frames_out, 'captured': self.frames_in, 'skipped': self.frames_skipped, 'segments': self.next_seq, 'queuedPackets': len(self.current_packets), 'lastSegmentBytes': self.segments[-1]['bytes'] if self.segments else 0, 'rssMB': rss, 'peakRSSMB': peak, 'readMs': round(self.profile_read / max(1, self.profile_frames) * 1000, 2), 'encodeMs': round(self.profile_encode / max(1, self.profile_frames) * 1000, 2), 'encoder': self.encoder_backend, 'inputPath': self.nvenc_input if self.encoder_kind == 'nvenc' else 'cpu-buffer'}))
                     self.last_stats_at = now
                     self.last_stats_frames = self.frames_out
         finally:
@@ -666,6 +866,11 @@ class GpuPipeline:
             if self.template is not None:
                 try:
                     self.template.close()
+                except Exception:
+                    pass
+            if self.cuda_interop is not None:
+                try:
+                    self.cuda_interop.close()
                 except Exception:
                     pass
         return 0

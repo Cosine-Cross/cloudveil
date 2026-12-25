@@ -5,6 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
+import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
 import {
   ROOT, LOG_DIR, DATA_DIR, WE_WINDOW_TITLE, CONFIG_PATH, loadConfig, saveConfig,
@@ -14,8 +15,9 @@ import {
 } from './config.mjs';
 import { WallpaperEngine } from './we.mjs';
 import { CdpConnection, findNetEasePage } from './cdp.mjs';
+import { memoryPressure } from './memory.mjs';
 
-const VERSION = '1.3.0';
+const VERSION = '1.3.1';
 const API_HOST = '127.0.0.1';
 const API_PORT = Number(process.env.NCMWE_PORT || 17654);
 const CDP_PORT = Number(process.env.NCMWE_CDP_PORT || 9222);
@@ -159,6 +161,19 @@ function detectGpuAdapters() {
   }
 }
 
+function memorySnapshot() {
+  const totalMB = Math.round(os.totalmem() / 1048576);
+  const availableMB = Math.round(os.freemem() / 1048576);
+  const daemonRSSMB = Math.round(process.memoryUsage().rss / 1048576 * 10) / 10;
+  const workerRSSMB = workerKind === 'gpu' ? Number(gpuStats?.rssMB) || 0 : 0;
+  const { thresholdMB, pressure } = memoryPressure(totalMB, availableMB, process.env.NCMWE_MEMORY_LOW_MB);
+  return {
+    totalMB, availableMB, pressure, thresholdMB,
+    daemonRSSMB, workerRSSMB, workerPeakRSSMB: workerKind === 'gpu' ? Number(gpuStats?.peakRSSMB) || 0 : 0,
+    pluginRSSMB: Math.round((daemonRSSMB + workerRSSMB) * 10) / 10,
+  };
+}
+
 function getState() {
   return {
     version: VERSION,
@@ -166,6 +181,7 @@ function getState() {
     selectedId: config.selectedId,
     gpus: gpuAdapters,
     gpuDetectionError,
+    memory: memorySnapshot(),
     settings: {
       theme: config.theme,
       tint: config.tint,
@@ -198,6 +214,10 @@ function getState() {
       encoderHardware: gpuInfo?.hardwareEncode ?? null,
       encoderPreset: gpuInfo?.preset || null,
       encoderFallbacks: gpuInfo?.encoderFallbacks || [],
+      inputPath: gpuInfo?.inputPath || null,
+      workerRSSMB: gpuStats?.rssMB || null,
+      readMs: gpuStats?.readMs ?? null,
+      encodeMs: gpuStats?.encodeMs ?? null,
       sourceWidth: gpuInfo?.sourceWidth || null,
       sourceHeight: gpuInfo?.sourceHeight || null,
       gop: gpuInfo?.gop || null,

@@ -1,4 +1,4 @@
-/* 云幕 CloudVeil v1.3.0 — cross-vendor GPU wallpaper, acrylic surfaces + appearance studio for NetEase Cloud Music.
+/* 云幕 CloudVeil v1.3.1 — zero-copy NVIDIA path, memory SOS + cross-vendor GPU wallpaper for NetEase Cloud Music.
  * A standalone Shadow DOM surface plus a live wallpaper layer behind #root.
  * It never patches React: switching off removes the layer and class and restores
  * the original look exactly. Light/dark palettes and per-layer alpha are saved
@@ -8,7 +8,7 @@
   if (window.__NCMWE_PLUGIN__ && typeof window.__NCMWE_PLUGIN__.destroy === 'function') {
     try { window.__NCMWE_PLUGIN__.destroy(); } catch (_) { /* old instance */ }
   }
-  const VERSION = '1.3.0';
+  const VERSION = '1.3.1';
   const API = window.__NCMWE_API_BASE__ || 'http://127.0.0.1:17654';
   const APPEARANCE_DEFAULTS = {
     light: { tint: 0.34, vivid: 40, palette: { accent: '#fc3d49', veil: '#f7f9fc', surface: '#ffffff' }, opacity: { sidebar: 0.80, header: 0.88, footer: 0.82, panel: 0.92 } },
@@ -49,6 +49,7 @@
 
   const ICON_SPARKLE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11.2 2.4c.42 5.05 2.72 7.38 7.8 7.92-5.08.53-7.38 2.87-7.8 7.92-.42-5.05-2.72-7.39-7.8-7.92 5.08-.54 7.38-2.87 7.8-7.92Z" fill="currentColor"/><path d="M19.1 14.2c.22 2.67 1.4 3.89 4.06 4.18-2.66.28-3.84 1.51-4.06 4.18-.22-2.67-1.4-3.9-4.06-4.18 2.66-.29 3.84-1.51 4.06-4.18Z" fill="currentColor" opacity=".78"/></svg>';
   const ICON_CLOSE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.7 6.7l10.6 10.6M17.3 6.7L6.7 17.3" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>';
+  const ICON_POWER = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.2v8.4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M6.3 6.9a8 8 0 1 0 11.4 0" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>';
   const ICON_SEARCH = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.1" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M15.4 15.4l4.2 4.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
   const ICON_CHECK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5.2 12.5l4.4 4.4 9.2-9.6" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   const ICON_SUN = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.7" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 3.2v2.1M12 18.7v2.1M3.2 12h2.1M18.7 12h2.1M5.8 5.8l1.5 1.5M16.7 16.7l1.5 1.5M18.2 5.8l-1.5 1.5M7.3 16.7l-1.5 1.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg>';
@@ -155,6 +156,20 @@
     .cv-icon-btn:hover { color: var(--cv-ink-strong); background: var(--cv-glass-hover); box-shadow: 0 2px 8px rgba(0,0,0,.12); transform: rotate(4deg); }
     .cv-icon-btn:focus-visible { outline: 2px solid rgba(var(--cv-accent-rgb), .45); outline-offset: 2px; }
     .cv-icon-btn svg { width: 16px; height: 16px; display: block; }
+    .cv-icon-btn.cv-power:hover { color: #fff; background: linear-gradient(135deg, #d92d3a 0%, #ff665f 100%); box-shadow: 0 3px 10px rgba(217,45,58,.36); transform: rotate(0deg); }
+    .cv-icon-btn.cv-power:focus-visible { outline-color: rgba(217,45,58,.62); }
+    /* Always-available emergency release when system memory is critically low. */
+    .cv-sos { position: fixed; right: 22px; bottom: 158px; z-index: 6; display: flex; align-items: center; gap: 9px; height: 45px; margin: 0; padding: 0 15px 0 11px; border-radius: 15px; border: 1px solid rgba(255,180,174,.50); pointer-events: auto; cursor: pointer; color: #fff; text-align: left;
+      background: linear-gradient(135deg, rgba(192,24,42,.96) 0%, rgba(239,68,68,.92) 55%, rgba(255,111,97,.94) 100%); box-shadow: 0 10px 28px rgba(150,20,34,.42), 0 3px 8px rgba(0,0,0,.22), inset 0 1px 0 rgba(255,255,255,.30); -webkit-backdrop-filter: blur(16px) saturate(1.3); backdrop-filter: blur(16px) saturate(1.3); transition: transform .16s ease, box-shadow .16s ease, filter .16s ease; }
+    .cv-sos[hidden] { display: none !important; }
+    .cv-sos:hover { transform: translateY(-2px); filter: brightness(1.08); box-shadow: 0 14px 34px rgba(150,20,34,.50), 0 4px 10px rgba(0,0,0,.25), inset 0 1px 0 rgba(255,255,255,.34); }
+    .cv-sos:active { transform: scale(.975); }
+    .cv-sos:focus-visible { outline: 2px solid #ff9a94; outline-offset: 3px; }
+    .cv-sos > svg { width: 19px; height: 19px; flex: none; display: block; }
+    .cv-sos > span { display: flex; flex-direction: column; gap: 1px; white-space: nowrap; }
+    .cv-sos b { font-size: 11.5px; line-height: 1.3; font-weight: 700; letter-spacing: .25px; }
+    .cv-sos small { font-size: 9px; line-height: 1.35; font-weight: 500; opacity: .86; }
+    .cv-panel-open .cv-sos { display: none !important; }
 
     /* Wallpaper status */
     .cv-now { flex: none; position: relative; display: flex; align-items: center; gap: 10px; margin: 0 16px 10px; padding: 10px 11px 10px 13px; min-height: 52px;
@@ -378,6 +393,7 @@
             <button type="button" data-theme="light" aria-label="切换到浅色主题" aria-pressed="true" title="浅色主题">${ICON_SUN}</button>
             <button type="button" data-theme="dark" aria-label="切换到深色主题" aria-pressed="false" title="深色主题">${ICON_MOON}</button>
           </div>
+          <button class="cv-icon-btn cv-power" id="cv-power" type="button" aria-label="紧急关闭云幕并释放内存" title="紧急关闭云幕并释放内存（Ctrl+Alt+Shift+Q）">${ICON_POWER}</button>
           <button class="cv-icon-btn" id="cv-close" type="button" aria-label="关闭动态壁纸面板" title="关闭 (Esc)">${ICON_CLOSE}</button>
         </header>
         <div class="cv-now" id="cv-now" data-state="waiting">
@@ -447,6 +463,7 @@
         </footer>
       </aside>
       <div class="cv-toast" id="cv-toast" role="status" aria-live="polite"></div>
+      <button class="cv-sos" id="cv-sos" type="button" hidden title="系统可用内存过低：点击立即关闭云幕、壁纸弹窗与后台进程">${ICON_POWER}<span><b>内存紧张 · 一键关闭云幕</b><small id="cv-sos-detail">立即释放壁纸、编码器与界面</small></span></button>
     </div>
   `;
 
@@ -580,6 +597,7 @@
   let fab, panel, closeBtn, nowEl, nowLabel, nowTitle, nowBadge, tabsEl, searchEl, scrollEl, gridEl, emptyEl;
   let tintEl, tintOut, blurEl, blurOut, fpsEl, resetBtn, footDot, footText, toggleBtn, toastEl;
   let gpuSelect, gpuStatusEl, gpuOptionsSignature = '';
+  let powerBtn, sosEl, sosDetailEl, emergencyInFlight = false;
   let themeSwitchEl, themeBtns = [], openAppearanceBtn, backBtn, doneBtn, resetAppearanceBtn, presetsEl, appScrollEl;
   let themeCards = [], veilOpacityEl, veilOpacityOut, opacityEls = {}, opacityOuts = {}, vividEl, vividOut;
   const colorEls = {}, hexEls = {};
@@ -823,6 +841,7 @@
     tabsEl = $('cv-tabs'); searchEl = $('cv-search'); scrollEl = $('cv-scroll'); gridEl = $('cv-grid'); emptyEl = $('cv-empty');
     tintEl = $('cv-tint'); tintOut = $('cv-tint-out'); blurEl = $('cv-blur'); blurOut = $('cv-blur-out'); fpsEl = $('cv-fps');
     gpuSelect = $('cv-gpu-device'); gpuStatusEl = $('cv-gpu-status');
+    powerBtn = $('cv-power'); sosEl = $('cv-sos'); sosDetailEl = $('cv-sos-detail');
     footDot = $('cv-foot-dot'); footText = $('cv-foot-text'); toggleBtn = $('cv-toggle'); toastEl = $('cv-toast');
     themeSwitchEl = $('cv-theme-switch'); themeBtns = [...themeSwitchEl.querySelectorAll('[data-theme]')];
     openAppearanceBtn = $('cv-open-appearance'); backBtn = $('cv-back'); doneBtn = $('cv-done'); resetAppearanceBtn = $('cv-reset-appearance'); presetsEl = $('cv-presets'); appScrollEl = $('cv-app-scroll');
@@ -833,6 +852,8 @@
     for (const key of PALETTE_KEYS) { colorEls[key] = $('cv-color-' + key); hexEls[key] = $('cv-hex-' + key); }
 
     fab.addEventListener('click', () => setPanelOpen(true));
+    powerBtn.addEventListener('click', () => emergencyShutdown());
+    sosEl.addEventListener('click', () => emergencyShutdown());
     closeBtn.addEventListener('click', () => setPanelOpen(false));
     themeBtns.forEach(btn => btn.addEventListener('click', () => switchTheme(btn.getAttribute('data-theme'))));
     themeCards.forEach(btn => btn.addEventListener('click', () => switchTheme(btn.getAttribute('data-theme-card'))));
@@ -955,6 +976,22 @@
   }
   function apiPost(path, body) { return apiFetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }, 7000); }
 
+  async function emergencyShutdown() {
+    if (destroyed || emergencyInFlight) return;
+    emergencyInFlight = true;
+    try {
+      // The daemon stops the encoder child, closes the private WE popup,
+      // destroys this UI and releases its HTTP/CDP sockets. Destroy locally
+      // right away as well so the video decoder memory is released even if
+      // the teardown response is cut short.
+      await apiFetch('/api/shutdown', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', keepalive: true }, 1800);
+      destroy();
+    } catch (err) {
+      emergencyInFlight = false;
+      showToast('紧急关闭请求未送达：' + (err && err.message ? err.message : '未知错误') + '。请运行 stop.cmd');
+    }
+  }
+
   function setPanelOpen(open) {
     panelOpen = !!open;
     ui.classList.toggle('cv-panel-open', panelOpen);
@@ -975,7 +1012,13 @@
     else { renderAll(); if (searchEl) { try { searchEl.focus({ preventScroll: true }); } catch (_) {} } }
   }
   function onDocumentKeydown(event) {
-    if (!panelOpen || destroyed) return;
+    if (destroyed) return;
+    if (event.ctrlKey && event.altKey && event.shiftKey && (event.code === 'KeyQ' || String(event.key).toLowerCase() === 'q')) {
+      event.preventDefault(); event.stopPropagation();
+      emergencyShutdown();
+      return;
+    }
+    if (!panelOpen) return;
     if (event.key === 'Escape') {
       event.preventDefault(); event.stopPropagation();
       if (panelView === 'appearance') setPanelView('library'); else setPanelOpen(false);
@@ -1059,6 +1102,14 @@
       btn.setAttribute('aria-pressed', active ? 'true' : 'false');
       btn.disabled = !online || !state;
     });
+    const memory = state && state.memory ? state.memory : {};
+    const pressure = online && state ? (memory.pressure || 'normal') : 'normal';
+    ui.dataset.memory = pressure;
+    if (sosEl) {
+      const show = pressure === 'high' && !destroyed;
+      sosEl.hidden = !show;
+      if (show) sosDetailEl.textContent = '可用 ' + Math.round(memory.availableMB) + ' MB · 插件 ' + Math.round(memory.pluginRSSMB) + ' MB · 立即释放';
+    }
   }
 
   function syncTintControls() {
@@ -1394,6 +1445,7 @@
     if (window.__NCMWE_PLUGIN__ === plugin) window.__NCMWE_PLUGIN__ = null;
   }
   plugin.destroy = destroy;
+  plugin.emergencyShutdown = emergencyShutdown;
   plugin.debug = () => ({ hls: hlsInstance, video: wallpaperVideo, hlsActive, hlsSession, hlsMode, errors: hlsErrors.slice(-20) });
 
   createBackdrop();
