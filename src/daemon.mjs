@@ -5,17 +5,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import {
   ROOT, LOG_DIR, DATA_DIR, WE_WINDOW_TITLE, CONFIG_PATH, loadConfig, saveConfig,
   findWallpaperEngine, discoverWallpapers, publicWallpaper, pickDefaultWallpaper,
   sanitizeConfig, getRuntimePaths, APPEARANCE_DEFAULTS, cloneProfile,
-  profileFromConfig, applyProfileToConfig,
+  profileFromConfig, applyProfileToConfig, GPU_ENCODERS,
 } from './config.mjs';
 import { WallpaperEngine } from './we.mjs';
 import { CdpConnection, findNetEasePage } from './cdp.mjs';
 
-const VERSION = '1.2.2';
+const VERSION = '1.3.0';
 const API_HOST = '127.0.0.1';
 const API_PORT = Number(process.env.NCMWE_PORT || 17654);
 const CDP_PORT = Number(process.env.NCMWE_CDP_PORT || 9222);
@@ -101,6 +101,8 @@ let gpuFallbackTried = false;
 let gpuInfo = null;                 // READY info from gpu_worker.py
 let gpuFramesPrev = 0;
 let gpuStats = null;
+let gpuAdapters = [];               // DXGI hardware adapters discovered at startup
+let gpuDetectionError = null;
 let captureRetryCount = 0;
 let retryTimer = null;
 
@@ -130,7 +132,31 @@ function setPhase(next, message = '') {
 
 function wallpaperKey() {
   if (!config.enabled || !attached || !dims || !config.selectedId) return '';
-  return `${config.selectedId}|${dims.w}x${dims.h}|${config.fps}`;
+  return `${config.selectedId}|${dims.w}x${dims.h}|${config.fps}|${config.gpuAdapter}|${config.gpuEncoder}`;
+}
+
+function detectGpuAdapters() {
+  if (!fs.existsSync(GPU_WORKER_FILE)) {
+    gpuDetectionError = 'gpu_worker.py missing';
+    return [];
+  }
+  const result = spawnSync(runtimePaths.python, ['-u', GPU_WORKER_FILE, '--list-gpus'], {
+    cwd: ROOT, windowsHide: true, encoding: 'utf8', timeout: 20000, maxBuffer: 2 * 1024 * 1024,
+  });
+  if (result.error || result.status !== 0) {
+    gpuDetectionError = String(result.error?.message || (result.stderr || '').trim().split('\n').slice(-1)[0] || 'GPU discovery failed');
+    log('warn', 'GPU auto-detection:', gpuDetectionError);
+    return [];
+  }
+  try {
+    const parsed = JSON.parse(result.stdout.trim().split(/\r?\n/).pop());
+    gpuDetectionError = null;
+    return Array.isArray(parsed.adapters) ? parsed.adapters : [];
+  } catch (err) {
+    gpuDetectionError = err.message;
+    log('warn', 'GPU discovery parse:', err.message);
+    return [];
+  }
 }
 
 function getState() {
@@ -138,12 +164,16 @@ function getState() {
     version: VERSION,
     enabled: config.enabled,
     selectedId: config.selectedId,
+    gpus: gpuAdapters,
+    gpuDetectionError,
     settings: {
       theme: config.theme,
       tint: config.tint,
       vivid: config.vivid,
       blur: config.blur,
       fps: config.fps,
+      gpuAdapter: config.gpuAdapter,
+      gpuEncoder: config.gpuEncoder,
       palette: { ...config.palette },
       opacity: { ...config.opacity },
     },
@@ -159,9 +189,15 @@ function getState() {
       lastFrameAt,
       frameBytes: latestFrame?.length || 0,
       mode: workerKind === 'gpu' ? 'h264' : 'mjpeg',
-      encoder: workerKind === 'gpu' ? 'NVENC H.264' : 'JPEG (CPU)',
+      encoder: workerKind === 'gpu' ? (gpuInfo?.encoder || 'H.264 · 检测编码器…') : 'JPEG (CPU)',
       capture: workerKind === 'gpu' ? 'Windows.Graphics.Capture · D3D11' : 'GDI PrintWindow',
       gpu: gpuInfo?.gpu || null,
+      gpuVendor: gpuInfo?.gpuVendor || null,
+      adapterId: gpuInfo?.adapterId || null,
+      encoderBackend: gpuInfo?.backend || null,
+      encoderHardware: gpuInfo?.hardwareEncode ?? null,
+      encoderPreset: gpuInfo?.preset || null,
+      encoderFallbacks: gpuInfo?.encoderFallbacks || [],
       sourceWidth: gpuInfo?.sourceWidth || null,
       sourceHeight: gpuInfo?.sourceHeight || null,
       gop: gpuInfo?.gop || null,
@@ -300,7 +336,9 @@ async function startWorker(width, height, fps) {
   let args;
   if (useGpu) {
     clearHlsDir();
-    args = ['-u', GPU_WORKER_FILE, '--title', WE_WINDOW_TITLE, '--width', String(width), '--height', String(height), '--fps', String(fps), '--bitrate', String(GPU_BITRATE), '--hls-dir', HLS_DIR];
+    const adapter = process.env.NCMWE_GPU_ADAPTER || config.gpuAdapter || 'auto';
+    const encoder = process.env.NCMWE_GPU_ENCODER || config.gpuEncoder || 'auto';
+    args = ['-u', GPU_WORKER_FILE, '--title', WE_WINDOW_TITLE, '--width', String(width), '--height', String(height), '--fps', String(fps), '--bitrate', String(GPU_BITRATE), '--hls-dir', HLS_DIR, '--adapter', adapter, '--encoder', encoder];
   } else {
     args = ['-u', WORKER_FILE, '--title', WE_WINDOW_TITLE, '--width', String(width), '--height', String(height), '--fps', String(fps), '--quality', '82'];
   }
@@ -335,8 +373,8 @@ async function startWorker(width, height, fps) {
     const failedKind = workerKind;
     const reason = lastError || `Wallpaper Engine 捕获进程已退出（${code ?? signal ?? '未知'}）`;
     if (failedKind === 'gpu' && !gpuFallbackTried && !gpuInfo && config.enabled && attached) {
-      // Graceful degradation: a machine without the NVENC runtime or WinRT
-      // packages still gets the software JPEG path instead of a dead UI.
+      // Last-resort degradation: if WGC/WinRT itself or every H.264 encoder
+      // failed, a machine still gets the old JPEG path instead of a dead UI.
       gpuFallbackTried = true;
       preferCpu = true;
       lastError = null;
@@ -346,7 +384,7 @@ async function startWorker(width, height, fps) {
     }
     handleCaptureFailure(reason);
   });
-  log('info', `${workerKind === 'gpu' ? 'GPU (WGC + NVENC)' : 'CPU (GDI + JPEG)'} capture worker started pid=${child.pid} for ${width}x${height} @ ${fps} fps`);
+  log('info', `${workerKind === 'gpu' ? `GPU (WGC + H.264, adapter ${process.env.NCMWE_GPU_ADAPTER || config.gpuAdapter || 'auto'}, encoder ${process.env.NCMWE_GPU_ENCODER || config.gpuEncoder || 'auto'})` : 'CPU (GDI + JPEG)'} capture worker started pid=${child.pid} for ${width}x${height} @ ${fps} fps`);
 }
 
 function handleCaptureFailure(message) {
@@ -480,7 +518,7 @@ async function reconcile(reason) {
   // started (not the newer request), so the follow-up reconcile is scheduled.
   const wantedDims = { ...dims };
   const wantedFps = config.fps;
-  const wantedKey = `${wp.id}|${wantedDims.w}x${wantedDims.h}|${wantedFps}`;
+  const wantedKey = `${wp.id}|${wantedDims.w}x${wantedDims.h}|${wantedFps}|${config.gpuAdapter}|${config.gpuEncoder}`;
   const needReopen = appliedWallpaper !== wp.id || !activePopupOpen;
   const justWorker = !needReopen && worker;
   if (needReopen) {
@@ -755,7 +793,18 @@ async function handleApi(req, res, url) {
     return;
   }
   if (pathname === '/api/settings') {
-    const before = { fps: config.fps, theme: config.theme };
+    const before = { fps: config.fps, theme: config.theme, gpuAdapter: config.gpuAdapter, gpuEncoder: config.gpuEncoder };
+    if (body.gpuEncoder !== undefined && !GPU_ENCODERS.includes(body.gpuEncoder)) {
+      sendJson(res, 400, { error: 'gpuEncoder 必须是 auto/nvenc/qsv/amf/mf/x264' }); return;
+    }
+    if (body.gpuAdapter !== undefined) {
+      if (!gpuAdapters.length) gpuAdapters = detectGpuAdapters();
+      const requested = String(body.gpuAdapter);
+      if (requested !== 'auto' && !gpuAdapters.some(a => a.id === requested)) {
+        sendJson(res, 400, { error: '未找到所选显卡适配器；请刷新状态后重选' }); return;
+      }
+      body.gpuAdapter = requested;
+    }
     const candidate = JSON.parse(JSON.stringify(config));
     let themeChanged = false;
     if (body.theme !== undefined) {
@@ -775,6 +824,8 @@ async function handleApi(req, res, url) {
     if ('vivid' in body) candidate.vivid = body.vivid;
     if ('blur' in body) candidate.blur = body.blur;
     if ('fps' in body) candidate.fps = body.fps;
+    if (body.gpuAdapter !== undefined) candidate.gpuAdapter = body.gpuAdapter;
+    if (body.gpuEncoder !== undefined) candidate.gpuEncoder = body.gpuEncoder;
     if (body.palette && typeof body.palette === 'object') {
       for (const key of ['accent', 'veil', 'surface']) if (key in body.palette) candidate.palette[key] = body.palette[key];
     }
@@ -784,7 +835,17 @@ async function handleApi(req, res, url) {
     config = sanitizeConfig(candidate);
     config.themeMemory[config.theme] = profileFromConfig(config);
     persistConfig();
-    if (config.fps !== before.fps) scheduleReconcile('fps');
+    const gpuTouched = config.gpuAdapter !== before.gpuAdapter || config.gpuEncoder !== before.gpuEncoder || ('gpuAdapter' in body) || ('gpuEncoder' in body);
+    if (gpuTouched && process.env.NCMWE_ENCODER !== 'cpu') {
+      // Apply the chosen capture adapter / encoder and retry GPU after a
+      // previous last-resort JPEG fallback or a transient encoder failure.
+      preferCpu = false;
+      gpuFallbackTried = false;
+      captureRetryCount = 0;
+      if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+      log('info', `GPU selection adapter=${config.gpuAdapter} encoder=${config.gpuEncoder}`);
+      scheduleReconcile('gpu', { force: true });
+    } else if (config.fps !== before.fps) scheduleReconcile('fps');
     if (themeChanged) log('info', `appearance theme ${before.theme} -> ${config.theme}`);
     sendJson(res, 200, getState());
     return;
@@ -851,6 +912,15 @@ let monitorTimer = null;
 async function main() {
   setupLog();
   log('info', `CloudVeil ${VERSION} starting; node=${process.version} python=${runtimePaths.python}`);
+  gpuAdapters = detectGpuAdapters();
+  if (gpuAdapters.length) {
+    log('info', 'GPU auto-detection: ' + gpuAdapters.map(a => `${a.id}=${a.name} [${a.vendor}, ${a.dedicatedMemoryMB} MB, ${a.preferredEncoder}]${a.recommended ? ' ★auto' : ''}`).join(' | '));
+    if (config.gpuAdapter !== 'auto' && !gpuAdapters.some(a => a.id === config.gpuAdapter)) {
+      log('warn', `Configured GPU adapter ${config.gpuAdapter} is not present; switching back to auto`);
+      config.gpuAdapter = 'auto';
+      try { saveConfig(config); } catch { /* persisted later */ }
+    }
+  }
   // Single instance guard: a healthy HTTP server means we're already running.
   try {
     const existing = await fetch(`${API_BASE}/api/health`, { signal: AbortSignal.timeout(700) });

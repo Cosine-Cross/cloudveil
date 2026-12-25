@@ -61,6 +61,23 @@ test('legacy v1 config migrates without losing wallpaper, FPS or veil', () => {
   assert.equal(c.themeMemory.dark.tint, APPEARANCE_DEFAULTS.dark.tint);
   assert.equal(c.vivid, APPEARANCE_DEFAULTS.light.vivid);
   assert.equal(c.themeMemory.dark.vivid, APPEARANCE_DEFAULTS.dark.vivid);
+  assert.equal(c.gpuAdapter, 'auto');
+  assert.equal(c.gpuEncoder, 'auto');
+});
+
+test('GPU adapter and encoder overrides are validated and persisted', () => {
+  const tuned = sanitizeConfig({ gpuAdapter: '1', gpuEncoder: 'qsv' });
+  assert.equal(tuned.gpuAdapter, '1');
+  assert.equal(tuned.gpuEncoder, 'qsv');
+  const dir = fs.mkdtempSync('cloudveil-gpu-test-');
+  const file = `${dir}/config.json`;
+  saveConfig(tuned, file);
+  assert.equal(loadConfig(file).gpuAdapter, '1');
+  assert.equal(loadConfig(file).gpuEncoder, 'qsv');
+  fs.rmSync(dir, { recursive: true, force: true });
+  assert.equal(sanitizeConfig({ gpuAdapter: 'evil; rm', gpuEncoder: 'h265' }).gpuAdapter, 'auto');
+  assert.equal(sanitizeConfig({ gpuAdapter: 'evil; rm', gpuEncoder: 'h265' }).gpuEncoder, 'auto');
+  assert.equal(sanitizeConfig({ gpuEncoder: 'x264' }).gpuEncoder, 'x264');
 });
 
 test('each theme keeps its own custom colours, tint and transparency', () => {

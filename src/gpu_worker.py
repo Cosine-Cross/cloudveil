@@ -1,4 +1,13 @@
-"""CloudVeil GPU worker — Windows Graphics Capture (D3D11/DXGI) + NVIDIA NVENC.
+"""CloudVeil GPU worker — Windows Graphics Capture (D3D11/DXGI) + H.264.
+
+Cross-vendor capture/encode (v1.3):
+    * Any DXGI hardware adapter can capture the WGC window (NVIDIA/AMD/Intel).
+    * NVIDIA -> PyNvVideoCodec NVENC (P6 HQ hardware encoder, preferred).
+    * Intel QSV -> h264_qsv; AMD -> h264_amf; generic -> h264_mf.
+    * libx264 software H.264 is the universal fallback, still served through
+      the same HLS/MSE <video> pipeline (much faster than the old MJPEG path).
+    * The daemon passes an explicit adapter id or "auto"; auto prefers a
+      discrete NVIDIA/AMD adapter and otherwise uses the best integrated GPU.
 
 Why Windows.Graphics.Capture instead of DXGI Desktop Duplication?
     DuplicateOutput() captures only the final pixels of a physical monitor. Our
@@ -38,7 +47,12 @@ if str(DEPS) not in sys.path:
 
 import numpy as np  # noqa: E402
 import av  # noqa: E402
-import PyNvVideoCodec as nv  # noqa: E402
+try:
+    import PyNvVideoCodec as nv  # noqa: E402
+    NV_IMPORT_ERROR = None
+except Exception as _nv_exc:  # AMD/Intel-only machines need no NVIDIA DLL at runtime
+    nv = None
+    NV_IMPORT_ERROR = str(_nv_exc)
 import winrt.windows.graphics.capture as wgc  # noqa: E402
 import winrt.windows.graphics.directx as dx  # noqa: E402
 import winrt.windows.graphics.directx.direct3d11 as d3drt  # noqa: E402
@@ -139,8 +153,56 @@ def enum_adapters():
         check(vt(adapter, 0, ctypes.c_long, ctypes.POINTER(GUID), ctypes.POINTER(ctypes.c_void_p))(adapter, ctypes.byref(IID_IDXGIAdapter1), ctypes.byref(qi)), 'QI IDXGIAdapter1')
         desc = DXGI_ADAPTER_DESC1()
         check(vt(qi, 10, ctypes.c_long, ctypes.POINTER(DXGI_ADAPTER_DESC1))(qi, ctypes.byref(desc)), 'GetDesc1')
-        adapters.append({'index': i, 'name': str(desc.Description), 'vendor': int(desc.VendorId), 'dedicated': int(desc.DedicatedVideoMemory), 'flags': int(desc.Flags), 'ptr': int(adapter.value)})
+        release(qi)
+        adapters.append({'index': i, 'name': str(desc.Description), 'vendor': int(desc.VendorId), 'deviceId': int(desc.DeviceId),
+                         'dedicated': int(desc.DedicatedVideoMemory), 'shared': int(desc.SharedSystemMemory),
+                         'flags': int(desc.Flags), 'ptr': int(adapter.value)})
     return factory, adapters
+
+
+VENDOR_NAMES = {0x10de: 'NVIDIA', 0x8086: 'Intel', 0x1002: 'AMD', 0x1022: 'AMD', 0x5143: 'Qualcomm', 0x1414: 'Microsoft'}
+PREFERRED_ENCODER = {'NVIDIA': ('NVENC H.264', 'nvenc', True),
+                     'Intel': ('Intel Quick Sync H.264', 'qsv', True),
+                     'AMD': ('AMD AMF H.264', 'amf', True)}
+
+
+def discover_adapters() -> list[dict]:
+    """Enumerate usable DXGI hardware adapters without activating an encoder."""
+    factory, raw = enum_adapters()
+    try:
+        hardware = [a for a in raw if not (a['flags'] & 2)]
+        # Auto order: real discrete GPUs first, then the largest/most capable
+        # integrated adapter. This is only a preference; every entry remains
+        # manually selectable in the panel.
+        order = sorted(hardware, key=lambda a: (a['vendor'] in (0x10de, 0x1002) and a['dedicated'] >= 512 * 1048576,
+                                                 a['dedicated'], a['shared']), reverse=True)
+        recommended = order[0]['index'] if order else None
+        result = []
+        for a in hardware:
+            vendor = VENDOR_NAMES.get(a['vendor'], 'Other')
+            label, backend, hardware_encode = PREFERRED_ENCODER.get(vendor, ('Media Foundation H.264', 'mf', None))
+            result.append({'id': str(a['index']), 'index': a['index'], 'name': a['name'], 'vendor': vendor,
+                           'vendorId': a['vendor'], 'deviceId': a['deviceId'],
+                           'dedicatedMemoryMB': round(a['dedicated'] / 1048576), 'sharedMemoryMB': round(a['shared'] / 1048576),
+                           'recommended': a['index'] == recommended, 'preferredEncoder': label, 'preferredBackend': backend,
+                           'preferredHardware': hardware_encode})
+        return result
+    finally:
+        for a in raw:
+            release(a['ptr'])
+        release(factory)
+
+
+def select_adapter(selector: str, hardware: list[dict]) -> dict:
+    if not hardware:
+        raise RuntimeError('No DXGI hardware adapter found')
+    if selector in (None, '', 'auto'):
+        return next((a for a in hardware if a['recommended']), hardware[0])
+    text = str(selector).strip()
+    chosen = next((a for a in hardware if str(a['index']) == text or a['name'] == text), None)
+    if not chosen:
+        raise RuntimeError(f'GPU adapter {selector!r} not found (available: ' + ', '.join(f"{a['index']}={a['name']}" for a in hardware) + ')')
+    return chosen
 
 
 def find_window(title: str, timeout: float) -> int | None:
@@ -178,12 +240,13 @@ def park_and_resize(hwnd: int, width: int, height: int) -> None:
 
 
 class GpuPipeline:
-    def __init__(self, item, hwnd: int, fps: int, hls_dir: Path, gpu_index: int, bitrate: int):
+    def __init__(self, item, hwnd: int, fps: int, hls_dir: Path, gpu_index, bitrate: int, encoder_preference: str = 'auto'):
         self.item = item
         self.hwnd = hwnd
         self.fps = fps
         self.hls_dir = hls_dir
         self.bitrate = bitrate
+        self.encoder_preference = encoder_preference or 'auto'
         self.running = True
         # perf_counter is QPC-backed (sub-microsecond) on Windows; time.monotonic
         # there can be quantised to the 15.6 ms timer tick and produce duplicate
@@ -213,44 +276,124 @@ class GpuPipeline:
         self._init_encoder()
 
     def _init_d3d(self, gpu_index: int):
-        factory = ctypes.c_void_p()
-        check(dxgi.CreateDXGIFactory1(ctypes.byref(IID_IDXGIFactory1), ctypes.byref(factory)), 'CreateDXGIFactory1')
-        nv_adapters = []
-        for i in range(8):
-            adapter = ctypes.c_void_p()
-            hr = vt(factory, 12, ctypes.c_long, wt.UINT, ctypes.POINTER(ctypes.c_void_p))(factory, i, ctypes.byref(adapter))
-            if hr < 0:
-                break
-            qi = ctypes.c_void_p()
-            check(vt(adapter, 0, ctypes.c_long, ctypes.POINTER(GUID), ctypes.POINTER(ctypes.c_void_p))(adapter, ctypes.byref(IID_IDXGIAdapter1), ctypes.byref(qi)), 'QI adapter')
-            desc = DXGI_ADAPTER_DESC1()
-            check(vt(qi, 10, ctypes.c_long, ctypes.POINTER(DXGI_ADAPTER_DESC1))(qi, ctypes.byref(desc)), 'GetDesc1')
-            if int(desc.VendorId) == 0x10de and not (int(desc.Flags) & 2):
-                nv_adapters.append((int(adapter.value), str(desc.Description), int(desc.DedicatedVideoMemory)))
-        if not nv_adapters:
-            raise RuntimeError('No NVIDIA hardware adapter found')
-        if gpu_index < 0 or gpu_index >= len(nv_adapters):
-            raise RuntimeError(f'NVIDIA adapter index {gpu_index} not available')
-        adapter_ptr, adapter_name, dedicated = nv_adapters[gpu_index]
-        self.gpu_name = adapter_name
-        self.gpu_dedicated_mb = round(dedicated / 1048576)
+        hardware = discover_adapters()
+        chosen = select_adapter(str(gpu_index), hardware)
+        self.adapter = {k: v for k, v in chosen.items()}
+        self.gpu_name = chosen['name']
+        self.gpu_vendor = chosen['vendor']
+        self.gpu_dedicated_mb = chosen['dedicatedMemoryMB']
+        self.nv_ordinal = max(0, sum(1 for a in hardware if a['vendor'] == 'NVIDIA' and a['index'] <= chosen['index']) - 1)
+        factory, adapters = enum_adapters()
+        raw_adapter = next(a for a in adapters if a['index'] == chosen['index'])
         self.device = ctypes.c_void_p()
         self.context = ctypes.c_void_p()
         level = ctypes.c_uint()
-        hr = d3d11.D3D11CreateDevice(ctypes.c_void_p(adapter_ptr), 0, None, 0x20, None, 0, 7, ctypes.byref(self.device), ctypes.byref(level), ctypes.byref(self.context))
-        check(hr, 'D3D11CreateDevice')
         dxgi_device = ctypes.c_void_p()
-        check(vt(self.device, 0, ctypes.c_long, ctypes.POINTER(GUID), ctypes.POINTER(ctypes.c_void_p))(self.device, ctypes.byref(GUID.parse('54ec77fa-1377-44e6-8c32-88fd5f44c84c')), ctypes.byref(dxgi_device)), 'QI IDXGIDevice')
         inspectable = ctypes.c_void_p()
-        check(d3d11.CreateDirect3D11DeviceFromDXGIDevice(ctypes.c_void_p(dxgi_device.value), ctypes.byref(inspectable)), 'CreateDirect3D11DeviceFromDXGIDevice')
-        self.rt_device = wrap_com(inspectable.value, d3drt.IDirect3DDevice)
-        release(dxgi_device)
-        release(inspectable)
+        try:
+            hr = d3d11.D3D11CreateDevice(ctypes.c_void_p(raw_adapter['ptr']), 0, None, 0x20, None, 0, 7, ctypes.byref(self.device), ctypes.byref(level), ctypes.byref(self.context))
+            check(hr, 'D3D11CreateDevice')
+            check(vt(self.device, 0, ctypes.c_long, ctypes.POINTER(GUID), ctypes.POINTER(ctypes.c_void_p))(self.device, ctypes.byref(GUID.parse('54ec77fa-1377-44e6-8c32-88fd5f44c84c')), ctypes.byref(dxgi_device)), 'QI IDXGIDevice')
+            check(d3d11.CreateDirect3D11DeviceFromDXGIDevice(ctypes.c_void_p(dxgi_device.value), ctypes.byref(inspectable)), 'CreateDirect3D11DeviceFromDXGIDevice')
+            self.rt_device = wrap_com(inspectable.value, d3drt.IDirect3DDevice)
+        finally:
+            release(dxgi_device)
+            release(inspectable)
+            for a in adapters:
+                release(a['ptr'])
+            release(factory)
+
+    def _encoder_candidates(self) -> list[str]:
+        """Ordered encoder backends for the selected adapter / user override."""
+        vendor = self.gpu_vendor
+        if vendor == 'NVIDIA':
+            auto = (['nvenc'] if nv is not None else []) + ['mf', 'x264']
+        elif vendor == 'Intel':
+            auto = ['qsv', 'mf', 'x264']
+        elif vendor == 'AMD':
+            auto = ['amf', 'mf', 'x264']
+        else:
+            auto = ['mf', 'x264']
+        pref = (self.encoder_preference or 'auto').lower()
+        if pref == 'auto':
+            return auto
+        # A manual encoder request is tried first, then the vendor chain is
+        # still available as a safety net so a bad choice never leaves a black
+        # screen on another machine.
+        return [pref] + [x for x in auto if x != pref] + ([] if 'x264' in auto else ['x264'])
+
+    def _init_nvenc(self):
+        if nv is None:
+            raise RuntimeError('PyNvVideoCodec/NVIDIA runtime unavailable: ' + str(NV_IMPORT_ERROR))
+        self.encoder = nv.CreateEncoder(
+            self.enc_w, self.enc_h, 'ARGB', True, gpu_id=self.nv_ordinal,
+            # WGC staging is B,G,R,A. PyNvVideoCodec names that input layout
+            # "ARGB"; "ABGR" swaps red/blue. P6 + HQ fullres is preferred on
+            # every NVIDIA GPU with NVENC (GTX 10xx and newer).
+            codec='h264', preset='P6', tuning_info='high_quality', rc='cbr',
+            fps=self.fps, gop=self.gop, bf=0,
+            bitrate=self.bitrate, maxbitrate=self.bitrate, vbvbufsize=max(2_000_000, self.bitrate // 2),
+            multipass='fullres',
+        )
+        import io
+        self.sequence_params = bytes(self.encoder.GetSequenceParams())
+        self.template = av.open(io.BytesIO(self.sequence_params), format='h264')
+        self.template_stream = self.template.streams.video[0]
+        self.encoder_kind = 'nvenc'
+        self.encoder_backend = 'nvenc'
+        self.encoder_label = 'NVENC H.264'
+        self.encoder_preset = 'P6 high_quality'
+        self.encoder_hardware = True
+
+    def _init_pyav(self, backend: str):
+        """Open a cross-vendor H.264 encoder through PyAV/FFmpeg.
+
+        QSV (Intel), AMF (AMD) and Media Foundation consume NV12 frames.
+        libx264 consumes YUV420P. BGRA -> target conversion is performed by
+        PyAV's libswscale; the WGC texture readback itself is unchanged.
+        """
+        if backend == 'qsv':
+            codec, pix, label = 'h264_qsv', 'nv12', 'Intel Quick Sync H.264'
+            options = {'preset': 'veryfast', 'global_quality': '22', 'look_ahead': '0'}
+            preset, hardware = 'veryfast · quality22', True
+        elif backend == 'amf':
+            codec, pix, label = 'h264_amf', 'nv12', 'AMD AMF H.264'
+            options = {'usage': 'lowlatency', 'quality': 'speed', 'rc': 'cbr', 'bf': '0'}
+            preset, hardware = 'lowlatency · speed · CBR', True
+        elif backend == 'mf':
+            codec, pix, label = 'h264_mf', 'nv12', 'Media Foundation H.264'
+            options = {'scenario': 'live_streaming', 'rate_control': 'cbr'}
+            preset, hardware = 'live_streaming · CBR', None
+        elif backend == 'x264':
+            codec, pix, label = 'libx264', 'yuv420p', 'libx264 (CPU) H.264'
+            options = {'preset': 'veryfast', 'tune': 'zerolatency', 'crf': '18', 'profile': 'main'}
+            preset, hardware = 'veryfast · zerolatency · CRF18', False
+        else:
+            raise ValueError(f'unsupported encoder {backend!r}')
+        ctx = av.CodecContext.create(av.codec.Codec(codec, 'w'))
+        ctx.options = dict(options)
+        ctx.width, ctx.height, ctx.pix_fmt = self.enc_w, self.enc_h, pix
+        ctx.time_base = Fraction(1, self.fps)
+        ctx.framerate = Fraction(self.fps, 1)
+        ctx.bit_rate = self.bitrate
+        ctx.gop_size = self.gop
+        ctx.max_b_frames = 0
+        ctx.open()
+        self.encoder = ctx
+        self.encoder_kind = 'pyav'
+        self.encoder_backend = backend
+        self.encoder_label = label
+        self.encoder_preset = preset
+        self.encoder_hardware = hardware
+        self.pyav_pix = pix
+        self.pyav_frame_index = 0
+        self.template = None
+        self.template_stream = None
 
     def _init_encoder(self):
         size = self.item.size
         self.source_w, self.source_h = int(size.width), int(size.height)
-        # NVENC H.264 4:2:0 wants even dimensions. WGC windows can be odd (1587).
+        # H.264 4:2:0 wants even dimensions. WGC windows can be odd (1587).
         self.enc_w = (self.source_w + 1) & ~1
         self.enc_h = (self.source_h + 1) & ~1
         self.gop = max(2, int(round(self.fps * 0.5)))
@@ -263,26 +406,54 @@ class GpuPipeline:
                 pass
         self.pad_buf = np.empty((self.enc_h, self.enc_w, 4), dtype=np.uint8)
         self.pad_flat = self.pad_buf.reshape(-1)
-        self.encoder = nv.CreateEncoder(
-            self.enc_w, self.enc_h, 'ARGB', True, gpu_id=0,
-            # WGC's staging memory is B,G,R,A byte order. PyNvVideoCodec names
-            # that input layout "ARGB" (its names describe the channel tuple in
-            # the opposite direction from a WGC byte listing). Passing "ABGR"
-            # swaps red/blue: warm sepia becomes blue, cream becomes lavender.
-            # P6 + high_quality + fullres multipass + 30 Mbps CBR is visually
-            # better than the old Pillow JPEG q82 (PSNR 40.97 vs 38.35 dB on
-            # the same frame) while still encoding ~160-200 fps on the RTX 4060.
-            codec='h264', preset='P6', tuning_info='high_quality', rc='cbr',
-            fps=self.fps, gop=self.gop, bf=0,
-            bitrate=self.bitrate, maxbitrate=self.bitrate, vbvbufsize=max(2_000_000, self.bitrate // 2),
-            multipass='fullres',
-        )
-        self.sequence_params = bytes(self.encoder.GetSequenceParams())
-        import io
-        self.template = av.open(io.BytesIO(self.sequence_params), format='h264')
-        self.template_stream = self.template.streams.video[0]
+        errors = []
+        for backend in self._encoder_candidates():
+            try:
+                if backend == 'nvenc':
+                    self._init_nvenc()
+                else:
+                    self._init_pyav(backend)
+                break
+            except Exception as exc:
+                errors.append(f'{backend}: {exc}')
+                log(f'WARN encoder {backend} unavailable on {self.gpu_name}: {exc}')
+        else:
+            raise RuntimeError('No usable H.264 encoder: ' + ' | '.join(errors))
         self.session.start_capture()
-        log('READY ' + json.dumps({'sourceWidth': self.source_w, 'sourceHeight': self.source_h, 'width': self.enc_w, 'height': self.enc_h, 'gpu': self.gpu_name, 'encoder': 'NVENC H.264', 'preset': 'P6 high_quality', 'bitrate': self.bitrate, 'capture': 'Windows.Graphics.Capture (D3D11)', 'fps': self.fps, 'gop': self.gop}))
+        log('READY ' + json.dumps({'sourceWidth': self.source_w, 'sourceHeight': self.source_h, 'width': self.enc_w, 'height': self.enc_h,
+                                   'gpu': self.gpu_name, 'gpuVendor': self.gpu_vendor, 'adapterId': self.adapter['id'],
+                                   'encoder': self.encoder_label, 'backend': self.encoder_backend, 'hardwareEncode': self.encoder_hardware,
+                                   'preset': self.encoder_preset, 'bitrate': self.bitrate, 'capture': 'Windows.Graphics.Capture (D3D11)',
+                                   'fps': self.fps, 'gop': self.gop, 'encoderFallbacks': errors}))
+
+    def _wrap_pyav_packet(self, packet) -> dict:
+        return {'data': bytes(packet), 'picture_type': 3 if packet.is_keyframe else 0}
+
+    def _encode_frame(self, arrival: float) -> list:
+        """Submit one captured frame; return encoded packets (possibly empty)."""
+        self.frames_in += 1
+        # Strictly increasing presentation timestamps are mandatory for
+        # MPEG-TS muxing. The +1 guard protects against timer quantization too.
+        stamp = max(1, int((arrival - self.started) * 90000), self.last_stamp + 1)
+        self.last_stamp = stamp
+        self.pending_pts.append(stamp)
+        if self.encoder_kind == 'nvenc':
+            pic = nv.NV_ENC_PIC_PARAMS()
+            pic.inputTimeStamp = self.frames_in - 1
+            return self.encoder.Encode(self.pad_flat, pic)
+        frame = av.VideoFrame.from_ndarray(self.pad_buf, format='bgra')
+        if self.pyav_pix != 'bgra':
+            # Explicit conversion also fixes the encoded stream to limited-range
+            # 4:2:0; HD playback (CEF/MSE hardware decoder) expects that layout.
+            frame = frame.reformat(width=self.enc_w, height=self.enc_h, format=self.pyav_pix)
+        frame.pts = self.pyav_frame_index
+        self.pyav_frame_index += 1
+        return [self._wrap_pyav_packet(p) for p in self.encoder.encode(frame)]
+
+    def _finish_encoder(self) -> list:
+        if self.encoder_kind == 'nvenc':
+            return self.encoder.EndEncode()
+        return [self._wrap_pyav_packet(p) for p in self.encoder.encode(None)]
 
     def _ensure_staging(self, tex: int):
         desc = D3D11_TEXTURE2D_DESC()
@@ -362,7 +533,16 @@ class GpuPipeline:
         self.next_seq += 1
         buf = io.BytesIO()
         out = av.open(buf, 'w', format='mpegts')
-        stream = out.add_stream_from_template(self.template_stream)
+        if self.template_stream is not None:
+            stream = out.add_stream_from_template(self.template_stream)
+        else:
+            # PyAV's cross-vendor encoders emit in-band SPS/PPS; a normal
+            # H.264 MPEG-TS stream muxer carries them into every IDR segment.
+            stream = out.add_stream('h264', rate=self.fps)
+            stream.cctx.width = self.enc_w
+            stream.cctx.height = self.enc_h
+            stream.cctx.pix_fmt = 'yuv420p'
+            stream.time_base = Fraction(1, 90000)
         wall_pts = [int(p.get('wallPts', 0)) for p in self.current_packets]
         if any(b <= a for a, b in zip(wall_pts, wall_pts[1:])):
             log('WARN non-monotonic capture PTS: ' + ','.join(str(x) for x in wall_pts[:40]))
@@ -390,7 +570,7 @@ class GpuPipeline:
         os.replace(tmp, self.hls_dir / name)
         duration = max(0.03, time.perf_counter() - (self.segment_started_at or self.started))
         self.segment_started_at = None
-        self.segments.append({'seq': seq, 'name': name, 'duration': duration, 'bytes': len(buf.getvalue()), 'start_frame': int(self.current_packets[0]['timestamp'])})
+        self.segments.append({'seq': seq, 'name': name, 'duration': duration, 'bytes': len(buf.getvalue()), 'start_frame': int(self.current_packets[0].get('wallPts', self.current_packets[0].get('timestamp', 0)))})
         # Keep ~8 seconds of DVR history for hls.js to catch up / recover.
         keep = max(8, int(round(8.0 / max(0.05, self.gop / self.fps))))
         while len(self.segments) > keep:
@@ -460,16 +640,7 @@ class GpuPipeline:
                         frame.close()
                     except Exception:
                         pass
-                self.frames_in += 1
-                pic = nv.NV_ENC_PIC_PARAMS()
-                # Strictly increasing presentation timestamps are mandatory for
-                # MPEG-TS muxing. The +1 guard also protects against any timer
-                # quantization or bursts from the compositor.
-                stamp = max(1, int((arrival - self.started) * 90000), self.last_stamp + 1)
-                self.last_stamp = stamp
-                self.pending_pts.append(stamp)
-                pic.inputTimeStamp = self.frames_in - 1
-                packets = self.encoder.Encode(frame_data, pic)
+                packets = self._encode_frame(arrival)
                 if packets:
                     self._consume_encoded(packets)
                 now = time.perf_counter()
@@ -481,7 +652,7 @@ class GpuPipeline:
                     self.last_stats_frames = self.frames_out
         finally:
             try:
-                pending = self.encoder.EndEncode()
+                pending = self._finish_encoder()
                 if pending:
                     self._consume_encoded(pending)
                 self._flush_segment()
@@ -492,29 +663,43 @@ class GpuPipeline:
                     getattr(self, closeable, None) and getattr(self, closeable).close()
                 except Exception:
                     pass
-            try:
-                self.template.close()
-            except Exception:
-                pass
+            if self.template is not None:
+                try:
+                    self.template.close()
+                except Exception:
+                    pass
         return 0
 
 
 def main() -> int:
     try:
         sys.stderr.reconfigure(encoding='utf-8', errors='replace')
+        sys.stdout.reconfigure(encoding='utf-8', errors='replace')
     except Exception:
         pass
     ap = argparse.ArgumentParser()
-    ap.add_argument('--title', required=True)
-    ap.add_argument('--width', type=int, required=True)
-    ap.add_argument('--height', type=int, required=True)
+    ap.add_argument('--title')
+    ap.add_argument('--width', type=int)
+    ap.add_argument('--height', type=int)
     ap.add_argument('--fps', type=int, default=30)
     ap.add_argument('--bitrate', type=int, default=30_000_000)
-    ap.add_argument('--hls-dir', required=True)
-    ap.add_argument('--gpu', type=int, default=0)
+    ap.add_argument('--hls-dir')
+    ap.add_argument('--gpu', type=int, default=None, help='deprecated numeric adapter id alias')
+    ap.add_argument('--adapter', default='auto', help='auto or a DXGI adapter id from --list-gpus')
+    ap.add_argument('--encoder', default='auto', choices=['auto', 'nvenc', 'qsv', 'amf', 'mf', 'x264'])
     ap.add_argument('--wait', type=float, default=14)
     ap.add_argument('--report-gpu', action='store_true')
+    ap.add_argument('--list-gpus', action='store_true')
     args = ap.parse_args()
+    if args.list_gpus:
+        try:
+            print(json.dumps({'adapters': discover_adapters()}, ensure_ascii=False))
+            return 0
+        except Exception as exc:
+            log('ERROR GPU discovery: ' + str(exc))
+            return 4
+    if not all((args.title, args.width, args.height, args.hls_dir)):
+        ap.error('--title, --width, --height and --hls-dir are required unless --list-gpus is used')
     try:
         combase.RoInitialize(1)
     except Exception:
@@ -545,7 +730,8 @@ def main() -> int:
                 old.unlink()
         except Exception:
             pass
-    pipeline = GpuPipeline(item, hwnd, max(8, min(60, args.fps)), hls_dir, args.gpu, args.bitrate)
+    adapter_selector = str(args.gpu) if args.gpu is not None and args.adapter == 'auto' else args.adapter
+    pipeline = GpuPipeline(item, hwnd, max(8, min(60, args.fps)), hls_dir, adapter_selector, args.bitrate, args.encoder)
 
     def stop(_signum, _frame):
         pipeline.running = False

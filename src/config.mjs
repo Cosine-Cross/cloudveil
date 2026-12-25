@@ -32,6 +32,7 @@ export const APPEARANCE_DEFAULTS = Object.freeze({
 
 export const APPEARANCE_KEYS = Object.freeze(['accent', 'veil', 'surface']);
 export const OPACITY_KEYS = Object.freeze(['sidebar', 'header', 'footer', 'panel']);
+export const GPU_ENCODERS = Object.freeze(['auto', 'nvenc', 'qsv', 'amf', 'mf', 'x264']);
 
 export const DEFAULT_CONFIG = Object.freeze({
   version: 2,
@@ -42,6 +43,8 @@ export const DEFAULT_CONFIG = Object.freeze({
   vivid: APPEARANCE_DEFAULTS.light.vivid,
   blur: 0,
   fps: 18,
+  gpuAdapter: 'auto',
+  gpuEncoder: 'auto',
   palette: APPEARANCE_DEFAULTS.light.palette,
   opacity: APPEARANCE_DEFAULTS.light.opacity,
   themeMemory: APPEARANCE_DEFAULTS,
@@ -307,6 +310,10 @@ export function sanitizeConfig(input, fallback = DEFAULT_CONFIG) {
     vivid: active.vivid,
     blur: Math.round(clampNumber(raw.blur !== undefined ? raw.blur : fb.blur, 0, 0, 12)),
     fps: Math.round(clampNumber(raw.fps !== undefined ? raw.fps : fb.fps, 18, 8, 60)),
+    gpuAdapter: /^(auto|\d+)$/.test(String(raw.gpuAdapter !== undefined ? raw.gpuAdapter : (fb.gpuAdapter ?? 'auto')))
+      ? String(raw.gpuAdapter !== undefined ? raw.gpuAdapter : (fb.gpuAdapter ?? 'auto')) : 'auto',
+    gpuEncoder: GPU_ENCODERS.includes(raw.gpuEncoder !== undefined ? raw.gpuEncoder : fb.gpuEncoder)
+      ? (raw.gpuEncoder !== undefined ? raw.gpuEncoder : fb.gpuEncoder) : 'auto',
     palette: active.palette,
     opacity: active.opacity,
     themeMemory: memory,

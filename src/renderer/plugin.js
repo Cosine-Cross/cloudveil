@@ -1,4 +1,4 @@
-/* 云幕 CloudVeil v1.2.2 — themed wallpaper, acrylic surfaces + appearance studio for NetEase Cloud Music.
+/* 云幕 CloudVeil v1.3.0 — cross-vendor GPU wallpaper, acrylic surfaces + appearance studio for NetEase Cloud Music.
  * A standalone Shadow DOM surface plus a live wallpaper layer behind #root.
  * It never patches React: switching off removes the layer and class and restores
  * the original look exactly. Light/dark palettes and per-layer alpha are saved
@@ -8,7 +8,7 @@
   if (window.__NCMWE_PLUGIN__ && typeof window.__NCMWE_PLUGIN__.destroy === 'function') {
     try { window.__NCMWE_PLUGIN__.destroy(); } catch (_) { /* old instance */ }
   }
-  const VERSION = '1.2.2';
+  const VERSION = '1.3.0';
   const API = window.__NCMWE_API_BASE__ || 'http://127.0.0.1:17654';
   const APPEARANCE_DEFAULTS = {
     light: { tint: 0.34, vivid: 40, palette: { accent: '#fc3d49', veil: '#f7f9fc', surface: '#ffffff' }, opacity: { sidebar: 0.80, header: 0.88, footer: 0.82, panel: 0.92 } },
@@ -255,6 +255,16 @@
     .cv-range:active::-webkit-slider-thumb { cursor: grabbing; transform: scale(1.08); }
     .cv-range:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 4px rgba(var(--cv-accent-rgb), .18), 0 1px 5px rgba(20, 24, 38, .30); }
     .cv-fps-row { display: flex; align-items: center; justify-content: space-between; margin-top: 6px; color: var(--cv-ink-muted); font-size: 11.5px; }
+    .cv-gpu-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; color: var(--cv-ink-muted); font-size: 11.5px; }
+    .cv-gpu-select { min-width: 0; width: 236px; height: 25px; padding: 0 24px 0 9px; border: 1px solid rgba(var(--cv-accent-rgb), .24); border-radius: 9px; outline: none; appearance: none; -webkit-appearance: none; cursor: pointer;
+      color: var(--cv-ink); font: 600 10px/23px "Microsoft YaHei UI", "Segoe UI", sans-serif; text-overflow: ellipsis;
+      background-color: rgba(var(--cv-accent-rgb), .075); background-image: linear-gradient(45deg, transparent 50%, var(--cv-ink-muted) 50%), linear-gradient(135deg, var(--cv-ink-muted) 50%, transparent 50%); background-position: calc(100% - 12px) 10px, calc(100% - 8px) 10px; background-size: 4px 4px, 4px 4px; background-repeat: no-repeat; }
+    .cv-gpu-select:hover { border-color: rgba(var(--cv-accent-rgb), .48); background-color: rgba(var(--cv-accent-rgb), .12); }
+    .cv-gpu-select:focus-visible { border-color: var(--cv-accent); box-shadow: 0 0 0 3px rgba(var(--cv-accent-rgb), .13); }
+    .cv-gpu-select:disabled { opacity: .5; cursor: default; }
+    .cv-gpu-select option { color: #1e293b; background: #f8fafc; }
+    .cv-gpu-status { margin-top: 6px; min-height: 15px; color: var(--cv-ink-soft); font-size: 9.5px; line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .cv-gpu-status b { color: var(--cv-accent-text); font-weight: 600; }
     .cv-seg { display: inline-flex; gap: 2px; padding: 2px; border-radius: 9px; background: var(--cv-chip); }
     .cv-seg button { height: 23px; margin: 0; padding: 0 6px; border: 0; border-radius: 7px; background: transparent; color: var(--cv-ink-muted); font-size: 9.5px; font-weight: 600; line-height: 23px; cursor: pointer; transition: background .15s ease, color .15s ease, box-shadow .15s ease; }
     .cv-seg button:hover { color: var(--cv-ink-strong); }
@@ -388,6 +398,8 @@
           <div class="cv-slider-row"><label for="cv-tint">柔光遮罩</label><input class="cv-range" id="cv-tint" type="range" min="0" max="80" step="1" value="42"><output id="cv-tint-out" for="cv-tint">42%</output></div>
           <div class="cv-slider-row"><label for="cv-blur">背景虚化</label><input class="cv-range" id="cv-blur" type="range" min="0" max="12" step="1" value="0"><output id="cv-blur-out" for="cv-blur">0 px</output></div>
           <div class="cv-fps-row"><span>画面流畅度</span><div class="cv-seg" id="cv-fps" role="group" aria-label="壁纸流畅度"><button type="button" data-fps="12">12 FPS</button><button type="button" data-fps="18">18 FPS</button><button type="button" data-fps="24">24 FPS</button><button type="button" data-fps="30">30 FPS</button><button type="button" data-fps="60">60 FPS</button></div></div>
+          <div class="cv-gpu-row"><label for="cv-gpu-device">显卡捕获与编码</label><select class="cv-gpu-select" id="cv-gpu-device" aria-label="显卡捕获与编码设备"><option value="auto">自动检测中…</option></select></div>
+          <div class="cv-gpu-status" id="cv-gpu-status" role="status">正在检测可用显卡…</div>
         </section>
         <section class="cv-appearance" id="cv-appearance" aria-label="外观定制">
           <div class="cv-app-nav">
@@ -567,6 +579,7 @@
   let host = null, shadow = null, ui = null;
   let fab, panel, closeBtn, nowEl, nowLabel, nowTitle, nowBadge, tabsEl, searchEl, scrollEl, gridEl, emptyEl;
   let tintEl, tintOut, blurEl, blurOut, fpsEl, resetBtn, footDot, footText, toggleBtn, toastEl;
+  let gpuSelect, gpuStatusEl, gpuOptionsSignature = '';
   let themeSwitchEl, themeBtns = [], openAppearanceBtn, backBtn, doneBtn, resetAppearanceBtn, presetsEl, appScrollEl;
   let themeCards = [], veilOpacityEl, veilOpacityOut, opacityEls = {}, opacityOuts = {}, vividEl, vividOut;
   const colorEls = {}, hexEls = {};
@@ -809,6 +822,7 @@
     nowEl = $('cv-now'); nowLabel = $('cv-now-label'); nowTitle = $('cv-now-title'); nowBadge = $('cv-now-badge');
     tabsEl = $('cv-tabs'); searchEl = $('cv-search'); scrollEl = $('cv-scroll'); gridEl = $('cv-grid'); emptyEl = $('cv-empty');
     tintEl = $('cv-tint'); tintOut = $('cv-tint-out'); blurEl = $('cv-blur'); blurOut = $('cv-blur-out'); fpsEl = $('cv-fps');
+    gpuSelect = $('cv-gpu-device'); gpuStatusEl = $('cv-gpu-status');
     footDot = $('cv-foot-dot'); footText = $('cv-foot-text'); toggleBtn = $('cv-toggle'); toastEl = $('cv-toast');
     themeSwitchEl = $('cv-theme-switch'); themeBtns = [...themeSwitchEl.querySelectorAll('[data-theme]')];
     openAppearanceBtn = $('cv-open-appearance'); backBtn = $('cv-back'); doneBtn = $('cv-done'); resetAppearanceBtn = $('cv-reset-appearance'); presetsEl = $('cv-presets'); appScrollEl = $('cv-app-scroll');
@@ -859,6 +873,13 @@
     fpsEl.addEventListener('click', (event) => {
       const b = event.target.closest('[data-fps]');
       if (b) commitSettingsPatch({ fps: Number(b.getAttribute('data-fps')) }, []);
+    });
+    gpuSelect.addEventListener('change', async () => {
+      const value = gpuSelect.value || 'auto';
+      gpuSelect.disabled = true;
+      const ok = await commitSettingsPatch({ gpuAdapter: value }, []);
+      if (ok) showToast(value === 'auto' ? '已切换为自动选择显卡与编码器' : '正在切换显卡并重新检测编码器…');
+      else renderControls();
     });
     for (const key of LAYER_KEYS) {
       const el = opacityEls[key];
@@ -1009,7 +1030,7 @@
       const size = st.width && st.height ? st.width + ' × ' + st.height : '';
       const gpuShort = st.gpu ? st.gpu.replace(/^NVIDIA\s+/i, '').replace(/\s+Laptop GPU$/i, '').replace(/\s+GPU$/i, '') : '';
       const pipeline = st.mode === 'h264'
-        ? ('NVENC H.264' + (gpuShort ? ' · ' + gpuShort : '') + (size ? ' · ' + size : ''))
+        ? ((st.encoder || 'H.264') + (gpuShort ? ' · ' + gpuShort : '') + (size ? ' · ' + size : ''))
         : ('Wallpaper Engine 实时渲染' + (size ? ' · ' + size : ''));
       return { state: 'running', label: '正在播放动态壁纸 · ' + fps + ' FPS', title, foot: pipeline, badge: wp ? wp.typeLabel : '' };
     }
@@ -1050,6 +1071,41 @@
     const el = opacityEls[key], value = Math.round(localSettings.opacity[key] * 100);
     el.value = String(value); opacityOuts[key].textContent = value + '%'; paintRange(el, value, 100, '');
   }
+  function renderGpuControls() {
+    if (!gpuSelect) return;
+    const gpus = Array.isArray(state?.gpus) ? state.gpus : [];
+    const s = state?.settings || {};
+    const selected = String(s.gpuAdapter || 'auto');
+    const signature = JSON.stringify([selected, gpus.map(a => [a.id, a.name, a.vendor, a.preferredEncoder, a.preferredHardware, a.recommended]), state?.gpuDetectionError || '']);
+    if (signature !== gpuOptionsSignature) {
+      gpuOptionsSignature = signature;
+      gpuSelect.textContent = '';
+      const rec = gpus.find(a => a.recommended);
+      const auto = document.createElement('option');
+      auto.value = 'auto';
+      auto.textContent = '自动选择（推荐' + (rec ? ' ' + rec.name.replace(/^NVIDIA\s+/i, '') : '') + '）';
+      gpuSelect.appendChild(auto);
+      for (const a of gpus) {
+        const opt = document.createElement('option');
+        opt.value = a.id;
+        opt.textContent = a.name + ' · ' + (a.preferredEncoder || 'H.264').replace(/\s*H\.264$/i, '');
+        gpuSelect.appendChild(opt);
+      }
+      gpuSelect.value = gpus.some(a => a.id === selected) ? selected : 'auto';
+    }
+    gpuSelect.disabled = !online || !state;
+    const st = state?.status || {};
+    let note = '正在检测显卡与编码器…';
+    if (!online || !state) note = '等待云幕后台…';
+    else if (!gpus.length) note = state.gpuDetectionError ? '显卡检测失败：' + state.gpuDetectionError : '未发现 DXGI 硬件显卡，将使用 CPU 兼容回退';
+    else if (st.mode === 'mjpeg') note = 'CPU 兼容模式 · 重新选择显卡可重试';
+    else if (st.gpu) {
+      const kind = st.encoderHardware === true ? ' · 硬件编码' : st.encoderHardware === false ? ' · 软件编码' : '';
+      note = st.gpu + ' · ' + (st.encoder || 'H.264') + kind;
+    } else if (st.phase === 'running' || st.phase === 'starting') note = '正在检测显卡与编码器…';
+    gpuStatusEl.textContent = note;
+    gpuStatusEl.title = note;
+  }
   function renderControls() {
     const disabled = !online || !state;
     syncTintControls();
@@ -1070,6 +1126,7 @@
       }
     }
     resetAppearanceBtn.disabled = disabled;
+    renderGpuControls();
   }
 
   function renderPresets() {

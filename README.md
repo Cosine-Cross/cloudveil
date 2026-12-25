@@ -1,11 +1,12 @@
-# 云幕 CloudVeil v1.2.2
+# 云幕 CloudVeil v1.3.0
 
-[GitHub 仓库](https://github.com/Cosine-Cross/cloudveil) · [v1.2.2 发布包](https://github.com/Cosine-Cross/cloudveil/releases/tag/v1.2.2)
+[GitHub 仓库](https://github.com/Cosine-Cross/cloudveil) · [v1.3.0 发布包](https://github.com/Cosine-Cross/cloudveil/releases/tag/v1.3.0)
 
 > 为网易云音乐桌面客户端接入 **Wallpaper Engine 动态壁纸** 的本地插件。  
 > **v1.2 新增：** 深色主题、逐主题独立配色、强调色/遮罩色/玻璃底色定制、五层透明度、实时硬件编码 **NVENC H.264** 与 **Windows Graphics Capture**。  
 > **v1.2.1 修复：** 校正 WGC BGRA → NVENC 的输入通道映射（此前红蓝颠倒，暖色变蓝灰）；深色主题默认遮罩从 62% 降到 34%，新增可调「壁纸鲜活度 / 色彩增强」。两张视频壁纸已逐张对照原片验收。
 > **v1.2.2 新增：** 原生组件亚克力化——歌名信息条、全局/歌单搜索、次要按钮、卡片/浮层与导航外壳统一为带背景模糊、强调色折射与高光边缘的半透明亚克力材质。
+> **v1.3.0 新增：跨厂商显卡自动检测与切换。** 自动枚举所有 DXGI 硬件适配器，按独显优先选择抓帧 GPU 与最合适的编码后端（NVIDIA NVENC / Intel Quick Sync / AMD AMF / Media Foundation / libx264），不再硬编码 RTX 4060 或 NVIDIA；面板可手动切换并显示实际硬件编码器。
 
 <p align="center"><img src="docs/preview-appearance.png" width="390" alt="云幕 v1.2.1 深色外观工作室：分层透明度与壁纸鲜活度"></p>
 
@@ -13,13 +14,43 @@
 
 <p align="center"><img src="docs/preview-acrylic.png" width="860" alt="v1.2.2 歌名信息条亚克力效果"></p>
 
-## 安装状态（本机）
+## 跨厂商显卡自动检测（v1.3.0）
+
+不再假设电脑配备 RTX 4060。守护进程启动时调用 `gpu_worker.py --list-gpus`，通过 **DXGI `EnumAdapters1`** 枚举真实硬件适配器（自动排除 Microsoft Basic Render Driver 软件适配器），读取名称、厂商 ID、设备 ID、专用显存和共享内存；本机实际返回：
+
+| DXGI ID | 适配器 | 厂商 | 显存 | 首选编码后端 |
+| --- | --- | --- | ---: | --- |
+| `0` | NVIDIA GeForce RTX 4060 Laptop GPU | NVIDIA | 7957 MB 专用 | NVENC H.264（PyNvVideoCodec，P6 HQ / 30 Mbps） |
+| `1` | Intel(R) UHD Graphics | Intel | 128 MB 专用 + 8000 MB 共享 | Intel Quick Sync H.264（PyAV `h264_qsv`） |
+
+**自动策略：** 有 NVIDIA/AMD 独显（专用显存 ≥512 MB）时优先独显；否则选择显存/共享内存最大的硬件集显。选定适配器决定 WGC 在哪张 GPU 上创建 D3D11 设备并抓取纹理；编码器按实际适配器厂商自动选择，运行时若首选不可用会自动向下回退，不黑屏：
+
+| 检测到的适配器 | 第一优先（硬件） | 第二回退 | 最终通用回退 |
+| --- | --- | --- | --- |
+| NVIDIA（GTX 10 系及以上带 NVENC） | `nvenc` → PyNvVideoCodec **NVENC H.264** | `h264_mf`（Windows Media Foundation） | `libx264` 软件 H.264 |
+| Intel 核显/Arc | `qsv` → **Intel Quick Sync H.264**，NV12 输入 | `h264_mf` | `libx264` 软件 H.264 |
+| AMD 独显/APU | `amf` → **AMD AMF H.264**，low-latency/speed/CBR | `h264_mf` | `libx264` 软件 H.264 |
+| 其他/虚拟 GPU | `h264_mf`（系统可用时） | `libx264` 软件 H.264 | 旧 PrintWindow + Pillow JPEG 仅作 WGC/全部 H.264 都不可用时最后兜底 |
+
+**本机真实验证（同时装有 RTX 4060 + Intel UHD 的华硕笔记本）：**
+
+- 默认 `auto` 选中 NVIDIA，`status.encoder=NVENC H.264`, `encoderBackend=nvenc`, `encoderHardware=true`，30 fps、P6 HQ。
+- 在面板「显卡捕获与编码」下拉切到 **Intel(R) UHD Graphics**：后台自动重启 worker，变为 `encoder=Intel Quick Sync H.264`, `encoderBackend=qsv`, `encoderHardware=true`；`nvidia-smi` 进程表中 Python 消失（确认不再使用独显），Intel WGC 抓取 + QSV 编码稳定约 **30 FPS**，HLS 段解码为 H.264 High、1588×1128、PTS 连续、色彩与 WGC 原始帧一致。随后在 UI 切回「自动选择」，重新选择 RTX 4060 + NVENC。
+- 强制 `x264`：Intel UHD 抓取 + libx264 `veryfast/zerolatency/CRF18` 实测约 30 fps，但约消耗 2 个逻辑核心，定位为软件兜底而非首选。
+- 强制 `mf`：Media Foundation 在本机实测约 30 fps，输出 H.264 Constrained Baseline，正常解码；编码器是否走硬件取决于系统 MFT 驱动。
+- **AMD AMF 路径已实现并包含自动回退，但开发机没有 AMD GPU，未能在真实 AMD 硬件上实测**；如 AMF 驱动不兼容，会自动落到 Media Foundation 或 libx264，不会停在错误编码器。旧款无 NVENC 的 NVIDIA 卡同理回退。
+
+**在面板切换：** 打开「动态壁纸」面板 →「界面氛围」→「显卡捕获与编码」下拉，含「自动选择（推荐 …）」和每张检测到的 GPU（显示厂商/型号/对应编码器）。下方状态实时显示当前实际运行的 GPU、编码器与硬/软件编码；底部状态栏同步例如 `Intel Quick Sync H.264 · Intel(R) UHD Graphics · 1588 × 1128`。设置持久化为 `gpuAdapter:"auto"|"0"|"1"`、`gpuEncoder:"auto"|"nvenc"|"qsv"|"amf"|"mf"|"x264"`，也可用环境变量 `NCMWE_GPU_ADAPTER` / `NCMWE_GPU_ENCODER` 覆盖。
+
+<p align="center"><img src="docs/preview-gpu-auto.png" width="320" alt="自动选择 NVIDIA RTX 4060 + NVENC"><img src="docs/preview-gpu-intel.png" width="320" alt="手动切换到 Intel UHD Graphics + Quick Sync"></p>
+
+## 安装状态（本机参考环境）
 
 - 插件目录：本仓库根目录（Windows x64；本机测试目录位于用户的 workspace 下）。
 - 开始菜单快捷方式 **「云幕 · 网易云音乐动态壁纸」** 已存在；`start.cmd` / `stop.cmd` / `status.cmd` 可直接用。
-- 当前后台：`node src/daemon.mjs` + `python src/gpu_worker.py`，通过 Windows Graphics Capture 在 **NVIDIA GeForce RTX 4060 Laptop GPU** 上抓取 Wallpaper Engine 窗口，再由同一张 RTX 4060 的 **NVENC** 编码。
-- **Wallpaper Engine 已切到独显：** `wallpaper64.exe` 的 `HKCU\Software\Microsoft\DirectX\UserGpuPreferences` 从 `GpuPreference=0;` 改为 `GpuPreference=2;`（高性能），重启后 `nvidia-smi` 的进程列表确认 `wallpaper64.exe` 在 RTX 4060 上；桌面壁纸配置和本机订阅的 21 张壁纸均保留。
-- 本机验证时的配置：深色主题、订阅视频《【Arcaea】光·Loveless Dress》、壁纸遮罩 34%、色彩增强 60%，并在面板选中了「深海」配色（强调色 `#38bdf8`、遮罩色 `#030d1a`、玻璃底色 `#0c1b2e`）。配置仅保存在本机 `data/config.json`（不纳入公开仓库），首次运行会生成默认配置。
+- 当前后台：`node src/daemon.mjs` + `python src/gpu_worker.py`，默认 `auto` 自动选中 RTX 4060 的 WGC + NVENC；可随时切换 Intel UHD 的 WGC + Quick Sync。其它电脑按上表自动选择自己的硬件与编码器。
+- 本机为验证 RTX 路径，曾把 `wallpaper64.exe` 的 `HKCU\Software\Microsoft\DirectX\UserGpuPreferences` 从 `GpuPreference=0;` 改为 `GpuPreference=2;`；这是本机调优而非插件硬依赖。v1.3.0 的 Intel 抓取测试是在 Wallpaper Engine 仍由 NVIDIA 渲染时完成跨适配器 WGC 抓取，证明抓取端不需要固定同一张卡。普通用户无需手工编辑注册表，除非自己想指定 WE 的渲染 GPU。
+- 当前配置仅保存在本机 `data/config.json`（不纳入公开仓库），首次运行会生成默认配置。v1.3.0 验收时保留了用户在面板的实时选择（深色、Hikari 壁纸、色彩增强 60%、GPU 选择已恢复为 `auto`）。
 
 ## 功能
 
@@ -64,16 +95,16 @@
 
 已实拍验证：深色歌名信息条（壁纸的粉/紫/金透过磨砂层可见）、浅色歌单页（白底微粉玻璃搜索/按钮，深色字仍可读）、深色主页（强调色冰蓝搜索胶囊、侧栏/底栏折射光斑）、深色歌单页（数量/下载/更多为半透明蓝水晶，歌单内容仍高透传壁纸）。所有覆盖都带 `!important` 仅针对具体原生类名，容器定位、圆角布局、滚动与点击逻辑不重写。
 
-### GPU 性能管线（v1.2 新增）
+### GPU 性能管线（v1.2 新增，v1.3 跨厂商）
 
 | 阶段 | v1.0–v1.1（CPU 路径，保留为 fallback） | v1.2（默认 GPU 路径） |
 | --- | --- | --- |
-| 抓帧 | GDI `PrintWindow` → 系统内存 | **Windows Graphics Capture**：Wallpaper Engine 窗口的 D3D11 BGRA8 纹理直接在 RTX 4060 上抓取（不在显示器上出现） |
+| 抓帧 | GDI `PrintWindow` → 系统内存 | **Windows Graphics Capture**：在所选 DXGI 硬件适配器（NVIDIA / AMD / Intel）上创建 D3D11 设备，直接抓取 Wallpaper Engine 窗口的 BGRA8 纹理；弹窗不在显示器上出现 |
 | 帧传输 | Python ctypes 读回 | D3D11 `CopyResource` 到 staging → Map 读入 NumPy（唯一 CPU 拷贝，约 7 MB/帧） |
-| 编码 | Pillow **软件 JPEG** q82，单线程 | **NVIDIA NVENC H.264**（PyNvVideoCodec 2.2.4）：P6、`high_quality`、fullres multipass、CBR 30 Mbps、GOP=半秒、无 B 帧；WGC 的 B,G,R,A 暂存内存对应 PyNvVideoCodec 的 **`ARGB`** 输入枚举（v1.2.1 已用实际流验证） |
-| 封装 | 无（JPEG） | PyAV 19.1.0 将 NVENC 输出按 IDR 分组封装成独立 MPEG-TS 分片 + 动态 HLS 播放列表，持续保留约 8 秒滑窗 |
+| 编码 | Pillow **软件 JPEG** q82，单线程 | 自动选择：NVIDIA **NVENC**（PyNvVideoCodec P6 HQ / CBR 30 Mbps）；Intel **QSV**、AMD **AMF**（PyAV `h264_qsv/h264_amf`，NV12）；通用 **Media Foundation** 或 **libx264** CPU 回退。WGC 的 B,G,R,A 暂存对应 NVENC 的 **`ARGB`** 输入枚举（已用实际流验证）；PyAV 路径通过 libswscale 转 NV12/YUV420P |
+| 封装 | 无（JPEG） | PyAV 19.1.0 将所有后端输出按关键帧分组封装成独立 MPEG-TS 分片 + 动态 HLS 播放列表，持续保留约 8 秒滑窗；时间戳用 QPC 墙钟生成并严格递增 |
 | 页面显示 | `<img>` 原生 MJPEG，CPU/CEF 解码 | **hls.js 1.5.20 + MSE** → `<video>`，Chromium 使用 GPU 硬解；背景层、毛玻璃和 UI 完全不变 |
-| 自动降级 | — | 缺 `.pydeps`、无 NVENC 或 GPU worker 启动失败时，自动回到 CPU JPEG 路径，状态栏显示 `JPEG (CPU)`；不会黑屏 |
+| 自动降级 | — | 编码器级：NVENC/QSV/AMF → Media Foundation → libx264；只有 WGC/WinRT 或整个 GPU worker 启动失败时才回到旧 CPU JPEG，状态栏显示 `JPEG (CPU)`；不会黑屏 |
 
 **关于 DXGI Desktop Duplication：** 最终抓帧采用 Windows.Graphics.Capture（WGC），**没有采用 `IDXGIOutputDuplication::DuplicateOutput` 桌面复制**。原因是桌面复制只能读取某个物理显示器最终合成后的像素，而被云幕藏在屏幕外 `(-20000,-20000)` 的 Wallpaper Engine 弹窗在任何显示器上都没有可见像素，纯桌面复制抓不到它；若把弹窗放到屏幕上可见位置，就会遮挡用户或混入网易云窗口。WGC 直接从 DWM 拿到该窗口在 RTX 4060 上的 D3D11/DXGI 纹理，可离屏抓取、无 GDI，满足“GPU 抓帧 + NVENC”的优化目标。编码端按要求使用了 NVENC。WGC 需要 Windows 10 1903+ / Windows 11，本机已验证。
 
@@ -82,11 +113,13 @@
 ```text
 cloudveil/
 ├─ start.cmd / stop.cmd / status.cmd / install.cmd / uninstall.ps1
-├─ package.json                     v1.2.2
+├─ package.json                     v1.3.0
 ├─ requirements.txt                 GPU Python 依赖精确版本（已安装到 .pydeps/）
 ├─ assets/cloudveil.ico|png         原创云幕图标
 ├─ docs/preview-appearance.png      深色外观工作室：透明度与色彩增强60%
 ├─ docs/preview-acrylic.png          v1.2.2 歌名信息条磨砂亚克力实拍（裁剪）
+├─ docs/preview-gpu-auto.png         v1.3 自动选择 NVIDIA + NVENC 的面板实拍
+├─ docs/preview-gpu-intel.png        v1.3 手动选择 Intel UHD + Quick Sync 的实拍
 ├─ docs/benchmark-chart.png         优化前后 FPS / CPU 实测对比图
 ├─ docs/benchmark/*.json            优化前后 10 秒采样的原始数据
 ├─ data/config.example.json         默认配置示例（运行时 data/config.json 自动生成，已 gitignore）
@@ -101,7 +134,7 @@ cloudveil/
 │     ├─ plugin.js                  壁纸库、实时 HLS/MJPEG 播放、外观工作室
 │     ├─ hls.min.js / hls.LICENSE.txt  hls.js 1.5.20（Apache-2.0）
 │     └─ ...
-├─ test/config.test.mjs             7 项单元测试
+├─ test/config.test.mjs             8 项单元测试（含 GPU 选择持久化/校验）
 └─ .pydeps/                         本地安装的 WinRT/PyNvVideoCodec/PyAV 等（不进源码包）
 ```
 
@@ -156,7 +189,7 @@ cloudveil/
 - 两张壁纸都做了原始视频 → WGC → H.264 解码 → 页面截图验收：Saya 恢复为金棕/琥珀暖色，烛光、花瓣、肤色正确；Hikari 恢复桃粉、金棕与淡紫层次。Hikari 原画本身极浅、平均饱和仅约 4.4%，所以它不会像 Saya 一样浓烈；想更浓可把色彩增强往上调，想自然可调低，不必改码流。
 - 恢复当前主题默认会把该主题的三色、遮罩、色彩增强、四个透明度恢复到内置值（深色内置粉强调色「夜幕」）。v1.2.2 验收后，本机仍保留面板里的用户选择：Hikari 壁纸、深色、遮罩 34%、色彩增强 60%、blur 0、FPS 60、「深海」蓝色强调色。
 - v1.2.2 亚克力验收：深色歌名信息条 computed style 为径向强调色渐变 + 线性半透明玻璃 + `blur(24px) saturate(1.62) brightness(1.025)`，实拍可见背后壁纸色；首页搜索胶囊为 accent-tinted `rgba(47,157,208,.38→.15)`、`blur(20px) saturate(1.62)`；歌单搜索/次要按钮为 `rgba(47,157,208,.62→.32)` 半透明水晶且截图中透过按钮仍可见壁纸轮廓。切到浅色主题同样验证通过（白/粉玻璃、深色原生文字可读），随后恢复用户深色「深海」。
-- 7 项配置单元测试通过：范围夹取/HEX 规范化、配置往返、旧 v1 迁移、双主题独立记忆、真实壁纸发现、公开 API 不泄露本机路径、默认壁纸选择。
+- 8 项配置单元测试通过：范围夹取/HEX 规范化、配置往返、旧 v1 迁移、双主题独立记忆、GPU 适配器/编码器选择校验与持久化、真实壁纸发现、公开 API 不泄露本机路径、默认壁纸选择。
 - GPU 长稳：WGC+NVENC 连续运行并播放超过 2 分钟；期间定位并修复两个长稳问题：Windows 文件替换竞争（播放列表读取时重试）与 `time.monotonic` 15.6ms 量化导致的重复 PTS（改用高精度 `perf_counter` + 严格递增保护）。修复后无 mux 错误/无 worker 退出。HLS 播放延迟约 1.0–1.3 秒，实时边沿稳定跟随，不会累积漂移。
 - 窗口最小化时 Chromium 自动暂停 `<video>`，hls.js 保持附着并继续接收直播分片；恢复可见时自动跳到直播边沿并继续播放（不销毁/重建会话）。
 - 如果 GPU worker 出错或运行环境缺 `.pydeps`：daemon 自动回退 CPU JPEG（最多一次），UI 状态显示编码路径。
@@ -188,29 +221,30 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 
 | 路径 | 说明 |
 | --- | --- |
-| `GET /api/health` / `GET /api/state` | 存活/完整状态；`status.mode=h264|mjpeg`、`encoder=NVENC H.264|JPEG (CPU)`、`gpu`、`bitrate`、`gop`、`session`、`queuedPackets` 等 |
+| `GET /api/health` / `GET /api/state` | 存活/完整状态；`gpus[]` 为自动检测的适配器；外观设置之外还含 `gpuAdapter/gpuEncoder`；`status.mode=h264|mjpeg`、实际 `encoder`（NVENC/Quick Sync/AMF/Media Foundation/libx264/JPEG）、`encoderBackend`、`encoderHardware`、`gpu/gpuVendor/adapterId`、`gpu`、`bitrate`、`gop`、`session`、`queuedPackets` 等 |
 | `GET /api/hls/index.m3u8`、`GET /api/hls/seg_NNNNNN.ts` | 动态 HLS 播放列表与 MPEG-TS 分片（无缓存、CORS 仅本机回环） |
 | `GET /api/stream.mjpeg`、`GET /api/frame.jpg` | 仅 CPU fallback 使用 |
 | `GET /api/preview/<id>` | 已发现壁纸的预览图 |
 | `POST /api/select` `{id}`、`POST /api/toggle` `{enabled}` | 切换壁纸 / 暂停恢复 |
-| `POST /api/settings` | `theme:"dark"|"light"`；`palette:{accent,veil,surface}`；`opacity:{sidebar,header,footer,panel}`（0–1）；`tint`(0–0.8)；`vivid`(0–100 色彩增强)；`blur`(0–12)；`fps`(8–60，GPU 实际受源限制)。主题切换时保存并载入对应记忆配置；当前主题改动立即持久化。 |
+| `POST /api/settings` | 外观：`theme:"dark"|"light"`、`palette`、`opacity`、`tint`、`vivid`、`blur`、`fps`；GPU：`gpuAdapter:"auto"|"0"|"1"…`（`GET /api/state` 的 `gpus[]` 给出可用 id/型号/显存/首选编码器）、`gpuEncoder:"auto"|"nvenc"|"qsv"|"amf"|"mf"|"x264"`。GPU 改动立即重启捕获并重试；当前设置持久化。`status` 返回实际 `encoder/encoderBackend/encoderHardware/gpu/gpuVendor/adapterId/encoderFallbacks`。 |
 | `POST /api/shutdown` | 优雅清理注入、hls.js、video、worker、私有弹窗 |
 
 ## 依赖与版本
 
 - Windows 11 / Windows 10 1903+ x64。本机 Windows 11 25H2（10.0.26200 系列）。
 - Microsoft Store 网易云音乐 3.1.23.0（CEF Chromium 91，使用远程调试协议仅回环 `127.0.0.1:9222`）。
-- Wallpaper Engine 2.9.74，位于 `D:\Steam\steamapps\common\wallpaper_engine`，已设为高性能 GPU（RTX 4060）。如果 Windows 设置里点「恢复默认」或重装显卡驱动，GPU 偏好可能回退，可重新在 Windows 设置 → 系统 → 显示 → 图形 → `wallpaper64.exe` → 高性能，或把注册表值恢复成 `GpuPreference=2;`。
+- Wallpaper Engine 2.9.74，位于 `D:\Steam\steamapps\common\wallpaper_engine`（安装位置由插件自动发现或可用 `NCMWE_WALLPAPER_ENGINE_DIR` 指定）。本机曾设为高性能 GPU 以发挥 RTX 4060；其他设备无需手动设置，WE 可以继续使用自己的默认 GPU，v1.3 的抓取编码器按所选适配器独立工作。
 - Node.js v24.22.3（仅内置模块，无 npm 运行时依赖）；Python 3.12 + Pillow（CPU fallback）。
-- GPU 路径 Python 依赖（本机 `.pydeps`，版本见 requirements.txt）：PyNvVideoCodec 2.2.4（自带 NVENC 调用及 CUDA runtime DLL）、PyAV 19.1.0、NumPy 2.3.5、winrt-runtime 4.2.1 + Windows.Graphics.Capture / DirectX.Direct3D11 等 pywinrt 4 投影。页面 hls.js 1.5.20 已随源码本地打包，无需联网/CDN。
+- GPU 路径 Python 依赖（本机 `.pydeps`，版本见 requirements.txt）：PyNvVideoCodec 2.2.4（仅 NVIDIA 路径；导入失败会自动跳过 NVENC，AMD/Intel 电脑仍可用其它编码器）、PyAV 19.1.0（Windows wheel 内置 `libx264`、`h264_qsv`、`h264_amf`、`h264_mf` 编码器，本机已实测 QSV、MF、x264）、NumPy 2.3.5、winrt-runtime 4.2.1 + Windows.Graphics.Capture / DirectX.Direct3D11 等 pywinrt 4 投影。页面 hls.js 1.5.20 已随源码本地打包，无需联网/CDN。
 
 ## 已知限制
 
 - WGC 逐窗口抓取，不能抓受 DRM 保护的窗口；Wallpaper Engine 自身窗口不受影响。桌面复制（DuplicateOutput）不适合离屏弹窗，原因见上；本插件没有修改 WE 或网易云的二进制文件。
-- NVENC H.264 是 4:2:0 有损编码，清晰度调优后主观/PSNR 优于旧 JPEG；如果追求完全数学无损，可自行把 preset/bitrate 调更高，但浏览器/磁盘成本上升，且 4:2:0 色度抽样仍在。
+- 所有后端都输出 H.264 4:2:0 有损编码，NVENC 路径调优后主观/PSNR 优于旧 JPEG；如果追求完全数学无损，可自行把 preset/bitrate/crf 调更高，但浏览器/磁盘成本上升，且 4:2:0 色度抽样仍在。不同厂商编码器的默认画质/体积不同（本机 QSV/MF/x264 的码流实测约 11–24 Mbps，均正常解码）。
 - 色彩增强是页面端的饱和/对比/亮度补偿，不伪造原片内容，也不会修复本身灰暗的壁纸；浅色彩增强拉得过高可能让高光更白或颜色偏浓，建议以原画观感为准在面板实时调。深色主题采用低遮罩保色，因此很亮的壁纸上白字对比不如旧重遮罩方案；已加文字阴影，仍可提高遮罩/虚化换取更强暗调可读性，或直接切换浅色主题。
 - 你订阅的两张视频壁纸源是 30 fps；目标 60 不会增加真实新帧，状态栏会显示实际 30。场景/网页若源刷新率更高可能超过 30，但尚未逐一长测。
-- GPU 路径已在订阅视频上实测帧率/画质/长稳；场景与网页壁纸在 v1.0 CPU 路径实测正常，v1.2 使用同一 WGC 抓取任意 WE 弹窗画面并走同一 NVENC/HLS，预期可用；若某个场景窗口有独立弹出子窗口（不在 WPEOverlappedWallpaper 内），画面可能不完整。
+- GPU 路径已在订阅视频上实测帧率/画质/长稳；场景与网页壁纸在 v1.0 CPU 路径实测正常，v1.2 使用同一 WGC 抓取任意 WE 弹窗画面并走同一 HLS 管线，预期可用；若某个场景窗口有独立弹出子窗口（不在 WPEOverlappedWallpaper 内），画面可能不完整。
+- 跨厂商硬件实测覆盖 **NVIDIA RTX 4060 Laptop（NVENC）** 与 **Intel UHD Graphics（Quick Sync）**；Media Foundation 与 libx264 回退也在本机实测 30fps。AMD AMF 代码路径未在真实 AMD 硬件验证，且不同厂商/代际的驱动对质量与延迟参数支持不同；自动回退链会保证不可用时改用系统编码器或 CPU。软件编码时 CPU 占用明显高于硬件编码，建议笔记本电池模式降低帧率。
 - 仅捕获画面，不传壁纸音频；背景是 `<video>` 渲染，不可点击其中网页控件，需要交互请在 WE 桌面端操作或暂停插件。
 - 深色采用网易云语义 token 重映射 + 云幕自身完整深色样式；标准浅色/深色主题实测，会员自定义皮肤/深色特殊模式可能仍有自己的固定颜色。可在面板切回浅色或提高遮罩/虚化。
 - HLS 直播有约 1 秒起播/跟随延迟，且保留约 8 秒（15–30 MB）临时分片；暂停/停止会清理。临时分片只在本机。
