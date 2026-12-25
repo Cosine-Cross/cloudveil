@@ -1,0 +1,72 @@
+﻿{
+    "label":  "after_gpu_wgc_nvenc_v1.2.1_argb",
+    "timestamp":  "2026-12-25T23:17:33.5674048+08:00",
+    "version":  "1.2.1",
+    "wallpaper":  "ws-2903241954",
+    "targetFps":  60,
+    "theme":  "dark",
+    "tint":  0.34,
+    "vivid":  60,
+    "blur":  0,
+    "sourceVideoFps":  30,
+    "reportedFps":  29.9,
+    "mode":  "h264",
+    "encoder":  "NVENC H.264",
+    "gpu":  "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "bitrate":  30000000,
+    "gop":  30,
+    "framesDelivered":  291,
+    "elapsedSeconds":  10.009,
+    "effectiveFps":  29.07,
+    "width":  1588,
+    "height":  1128,
+    "segmentBytes":  1971556,
+    "queuedPackets":  14,
+    "error":  null,
+    "nvidiaSmiBefore":  "43, 7, 13, 22, 2664, 19.26",
+    "nvidiaSmiAfter":  "48, 6, 18, 28, 2644, 16.80",
+    "processes":  [
+                      {
+                          "pid":  2172,
+                          "name":  "python",
+                          "cpuSeconds":  1.656,
+                          "oneCorePercent":  16.5,
+                          "workingSetMB":  308.4
+                      },
+                      {
+                          "pid":  11540,
+                          "name":  "wallpaper64",
+                          "cpuSeconds":  0.797,
+                          "oneCorePercent":  8,
+                          "workingSetMB":  412.4
+                      },
+                      {
+                          "pid":  16324,
+                          "name":  "node",
+                          "cpuSeconds":  0.125,
+                          "oneCorePercent":  1.2,
+                          "workingSetMB":  59.8
+                      },
+                      {
+                          "pid":  20508,
+                          "name":  "cloudmusic",
+                          "cpuSeconds":  0.328,
+                          "oneCorePercent":  3.3,
+                          "workingSetMB":  131.6
+                      },
+                      {
+                          "pid":  22836,
+                          "name":  "cloudmusic",
+                          "cpuSeconds":  3.594,
+                          "oneCorePercent":  35.9,
+                          "workingSetMB":  306.6
+                      },
+                      {
+                          "pid":  28252,
+                          "name":  "cloudmusic",
+                          "cpuSeconds":  4.125,
+                          "oneCorePercent":  41.2,
+                          "workingSetMB":  206.5
+                      }
+                  ]
+}

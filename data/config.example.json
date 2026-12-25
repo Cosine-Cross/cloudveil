@@ -1,0 +1,53 @@
+{
+  "version": 2,
+  "enabled": true,
+  "selectedId": null,
+  "theme": "light",
+  "tint": 0.34,
+  "vivid": 40,
+  "blur": 0,
+  "fps": 18,
+  "palette": {
+    "accent": "#fc3d49",
+    "veil": "#f7f9fc",
+    "surface": "#ffffff"
+  },
+  "opacity": {
+    "sidebar": 0.8,
+    "header": 0.88,
+    "footer": 0.82,
+    "panel": 0.92
+  },
+  "themeMemory": {
+    "light": {
+      "palette": {
+        "accent": "#fc3d49",
+        "veil": "#f7f9fc",
+        "surface": "#ffffff"
+      },
+      "opacity": {
+        "sidebar": 0.8,
+        "header": 0.88,
+        "footer": 0.82,
+        "panel": 0.92
+      },
+      "tint": 0.34,
+      "vivid": 40
+    },
+    "dark": {
+      "palette": {
+        "accent": "#ff647c",
+        "veil": "#070b15",
+        "surface": "#12192b"
+      },
+      "opacity": {
+        "sidebar": 0.86,
+        "header": 0.94,
+        "footer": 0.89,
+        "panel": 0.93
+      },
+      "tint": 0.34,
+      "vivid": 60
+    }
+  }
+}

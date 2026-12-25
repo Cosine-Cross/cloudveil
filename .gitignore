@@ -1,0 +1,8 @@
+# Runtime-only files
+logs/*
+data/config.json
+data/*.tmp
+data/hls/
+.pydeps/
+src/__pycache__/
+*.pyc

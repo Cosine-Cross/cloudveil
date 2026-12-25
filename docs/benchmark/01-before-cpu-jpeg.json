@@ -1,0 +1,56 @@
+﻿{
+    "label":  "before_cpu_jpeg",
+    "timestamp":  "2026-12-25T22:38:39.6435982+08:00",
+    "targetFps":  24,
+    "reportedFps":  23.9,
+    "framesDelivered":  243,
+    "elapsedSeconds":  10.007,
+    "effectiveFps":  24.28,
+    "width":  1587,
+    "height":  1128,
+    "frameBytes":  257789,
+    "processes":  [
+                      {
+                          "pid":  13668,
+                          "name":  "node",
+                          "cpuSeconds":  0.234,
+                          "oneCorePercent":  2.3,
+                          "workingSetMB":  123.4
+                      },
+                      {
+                          "pid":  14052,
+                          "name":  "wallpaper64",
+                          "cpuSeconds":  0.828,
+                          "oneCorePercent":  8.3,
+                          "workingSetMB":  285.8
+                      },
+                      {
+                          "pid":  14240,
+                          "name":  "python",
+                          "cpuSeconds":  5.859,
+                          "oneCorePercent":  58.6,
+                          "workingSetMB":  54.1
+                      },
+                      {
+                          "pid":  20508,
+                          "name":  "cloudmusic",
+                          "cpuSeconds":  0.547,
+                          "oneCorePercent":  5.5,
+                          "workingSetMB":  170
+                      },
+                      {
+                          "pid":  22836,
+                          "name":  "cloudmusic",
+                          "cpuSeconds":  5.812,
+                          "oneCorePercent":  58.1,
+                          "workingSetMB":  294
+                      },
+                      {
+                          "pid":  28252,
+                          "name":  "cloudmusic",
+                          "cpuSeconds":  10.391,
+                          "oneCorePercent":  103.8,
+                          "workingSetMB":  243.5
+                      }
+                  ]
+}

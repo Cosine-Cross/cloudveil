@@ -1,0 +1,303 @@
+/* 云幕 CloudVeil — themed glass layer. All rules are gated by html.ncmwe-active;
+   removing that class restores the pristine NetEase UI. Colours/transparency
+   are supplied as custom properties by plugin.js from the saved appearance. */
+
+html.ncmwe-active {
+  background: transparent !important;
+  background-color: transparent !important;
+  /* Light-theme fallbacks; plugin.js overrides these with the user's palette. */
+  --ncmwe-accent-rgb: 252, 61, 73;
+  --ncmwe-accent-2-rgb: 255, 107, 95;
+  --ncmwe-veil-rgb: 247, 249, 252;
+  --ncmwe-sidebar-a: rgba(255, 255, 255, .80);
+  --ncmwe-sidebar-b: rgba(249, 251, 255, .62);
+  --ncmwe-header-a: rgba(251, 252, 255, .93);
+  --ncmwe-header-b: rgba(249, 251, 254, .82);
+  --ncmwe-header-c: rgba(248, 250, 254, .44);
+  --ncmwe-footer-a: rgba(255, 255, 255, .84);
+  --ncmwe-footer-b: rgba(247, 249, 253, .70);
+  --ncmwe-border-light: rgba(255, 255, 255, .66);
+  --ncmwe-border-soft: rgba(255, 255, 255, .62);
+  --ncmwe-border-footer: rgba(255, 255, 255, .76);
+  --ncmwe-shadow-chrome: rgba(20, 28, 45, .09);
+  --ncmwe-shadow-header: rgba(22, 30, 48, .065);
+  --ncmwe-shadow-footer: rgba(20, 28, 45, .115);
+  --ncmwe-native-card: rgba(255, 255, 255, 1);
+  --ncmwe-native-elevated: rgba(255, 255, 255, 1);
+  --ncmwe-surface-rgb: 255, 255, 255;
+  --ncmwe-acrylic-strong: rgba(255, 255, 255, .74);
+  --ncmwe-acrylic-mid: rgba(255, 255, 255, .58);
+  --ncmwe-acrylic-soft: rgba(255, 255, 255, .40);
+  --ncmwe-acrylic-clear-a: rgba(255, 255, 255, .52);
+  --ncmwe-acrylic-clear-b: rgba(255, 255, 255, .32);
+  --ncmwe-acrylic-accent-a: rgba(252, 61, 73, .34);
+  --ncmwe-acrylic-accent-b: rgba(252, 61, 73, .16);
+  --ncmwe-acrylic-accent-border: rgba(252, 61, 73, .46);
+  --ncmwe-acrylic-search-a: rgba(252, 61, 73, .20);
+  --ncmwe-acrylic-search-b: rgba(252, 61, 73, .08);
+  --ncmwe-acrylic-text-shadow: 0 1px 1px rgba(255, 255, 255, .52);
+  --ncmwe-acrylic-border: rgba(255, 255, 255, .78);
+  --ncmwe-acrylic-highlight: rgba(255, 255, 255, .88);
+  --ncmwe-acrylic-shadow: rgba(23, 32, 52, .12);
+}
+
+/* Accent colour drives NetEase's own token-based highlights too: selected nav,
+   primary buttons, progress/slider fills, focus rings, badges and like icons. */
+html.ncmwe-active {
+  --colorPrimary1: rgb(var(--ncmwe-accent-rgb)) !important;
+  --colorPrimary2: rgba(var(--ncmwe-accent-rgb), .9) !important;
+  --colorPrimary3: rgba(var(--ncmwe-accent-rgb), .8) !important;
+  --colorPrimary4: rgba(var(--ncmwe-accent-rgb), .6) !important;
+  --colorPrimary5: rgba(var(--ncmwe-accent-rgb), .4) !important;
+  --colorPrimary6: rgba(var(--ncmwe-accent-rgb), .3) !important;
+  --colorPrimary7: rgba(var(--ncmwe-accent-rgb), .1) !important;
+  --colorPrimary8: rgba(var(--ncmwe-accent-rgb), .08) !important;
+  --colorSecondary1_1: rgb(var(--ncmwe-accent-2-rgb)) !important;
+  --colorSecondary1_2: rgb(var(--ncmwe-accent-rgb)) !important;
+  --colorSecondary2_1: rgb(var(--ncmwe-accent-rgb)) !important;
+  --colorSidebar9: rgb(var(--ncmwe-accent-rgb)) !important;
+  --colorSidebar10: rgb(var(--ncmwe-accent-rgb)) !important;
+  --colorSidebar11: rgb(var(--ncmwe-accent-2-rgb)) !important;
+  --colorSidebar12: rgb(var(--ncmwe-accent-rgb)) !important;
+}
+
+html.ncmwe-active .red-star-comment-wrapper .likenumber-red path,
+html.ncmwe-active .ButtonWrapper_b2ukcdq .color-red {
+  fill: rgb(var(--ncmwe-accent-rgb)) !important;
+}
+html.ncmwe-active .ButtonWrapper_b2ukcdq .color-red { color: rgb(var(--ncmwe-accent-rgb)) !important; fill: currentColor !important; }
+html.ncmwe-active .tagTypeStyle_tzmpbh4.tagTypeStyle_tzmpbh4.tagTypeStyle_tzmpbh4 {
+  background: linear-gradient(270deg, rgb(var(--ncmwe-accent-rgb)) 0%, rgb(var(--ncmwe-accent-rgb)) 26%, rgb(var(--ncmwe-accent-2-rgb)) 99%) !important;
+}
+
+html.ncmwe-active body {
+  background: transparent !important;
+  background-color: transparent !important;
+}
+
+html.ncmwe-active #root {
+  position: relative !important;
+  z-index: 1 !important;
+}
+
+#ncmwe-backdrop {
+  display: none;
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  background: #101722;
+  contain: strict;
+}
+
+html.ncmwe-active #ncmwe-backdrop { display: block; }
+
+#ncmwe-backdrop > .ncmwe-wallpaper {
+  position: absolute;
+  inset: -28px;
+  width: calc(100% + 56px);
+  height: calc(100% + 56px);
+  display: block;
+  object-fit: cover;
+  object-position: center;
+  user-select: none;
+  -webkit-user-drag: none;
+  filter: blur(var(--ncmwe-blur, 0px)) saturate(var(--ncmwe-saturate, 1.035)) contrast(var(--ncmwe-contrast, 1)) brightness(var(--ncmwe-brightness, 1.025));
+  transform: translateZ(0);
+  transition: filter 160ms ease;
+}
+
+#ncmwe-backdrop > .ncmwe-wallpaper-video {
+  position: absolute;
+  inset: -28px;
+  width: calc(100% + 56px);
+  height: calc(100% + 56px);
+  display: none;
+  object-fit: cover;
+  object-position: center;
+  background: #080c14;
+  filter: blur(var(--ncmwe-blur, 0px)) saturate(var(--ncmwe-saturate, 1.035)) contrast(var(--ncmwe-contrast, 1)) brightness(var(--ncmwe-brightness, 1.025));
+  transform: translateZ(0);
+  transition: filter 160ms ease;
+  outline: none;
+}
+#ncmwe-backdrop > .ncmwe-wallpaper-video.is-active { display: block; }
+#ncmwe-backdrop > .ncmwe-wallpaper-video::-webkit-media-controls { display: none !important; }
+
+#ncmwe-backdrop > .ncmwe-veil {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(118deg,
+    rgba(var(--ncmwe-veil-rgb), 1) 0%,
+    rgba(var(--ncmwe-veil-rgb), 0.90) 46%,
+    rgba(var(--ncmwe-veil-rgb), 0.58) 100%);
+  opacity: var(--ncmwe-veil, 0.42);
+  transition: opacity 160ms ease;
+}
+
+/* Dark chrome over a bright/pastel wallpaper: a soft ink edge keeps native
+   text and icons readable while the wallpaper itself stays colourful. */
+html.ncmwe-active[data-ncmwe-theme="dark"] #root .right-container {
+  text-shadow: 0 1px 2px rgba(4, 8, 20, .92), 0 0 5px rgba(4, 8, 20, .52);
+}
+html.ncmwe-active[data-ncmwe-theme="dark"] #root .right-container svg {
+  filter: drop-shadow(0 1px 1.5px rgba(4, 8, 20, .78));
+}
+
+/* Left navigation rail */
+html.ncmwe-active #page_pc_main_tab {
+  background:
+    radial-gradient(120% 48% at 0% 0%, rgba(var(--ncmwe-accent-rgb), .12) 0%, rgba(var(--ncmwe-accent-rgb), 0) 62%),
+    linear-gradient(180deg, var(--ncmwe-sidebar-a) 0%, var(--ncmwe-sidebar-b) 100%) !important;
+  -webkit-backdrop-filter: blur(26px) saturate(1.48) brightness(1.025);
+  backdrop-filter: blur(26px) saturate(1.48) brightness(1.025);
+  border-right: 1px solid var(--ncmwe-border-soft);
+  box-shadow: 6px 0 30px var(--ncmwe-shadow-chrome);
+}
+
+/* Top navigation / account row */
+html.ncmwe-active #page_pc_main_nav {
+  background:
+    radial-gradient(80% 160% at 12% 0%, rgba(var(--ncmwe-accent-rgb), .11) 0%, rgba(var(--ncmwe-accent-rgb), 0) 58%),
+    linear-gradient(180deg,
+      var(--ncmwe-header-a) 0%,
+      var(--ncmwe-header-b) 56%,
+      var(--ncmwe-header-c) 100%) !important;
+  -webkit-backdrop-filter: blur(26px) saturate(1.5) brightness(1.03);
+  backdrop-filter: blur(26px) saturate(1.5) brightness(1.03);
+  border-radius: 0 0 18px 18px;
+  box-shadow: inset 0 1px 0 var(--ncmwe-border-light), 0 8px 24px var(--ncmwe-shadow-header);
+}
+
+/* Bottom play bar */
+html.ncmwe-active footer .default-bar-wrapper,
+html.ncmwe-active footer [class*="DefaultBarWrapper_"] {
+  background:
+    radial-gradient(90% 170% at 10% 100%, rgba(var(--ncmwe-accent-rgb), .10) 0%, rgba(var(--ncmwe-accent-rgb), 0) 60%),
+    linear-gradient(180deg, var(--ncmwe-footer-a) 0%, var(--ncmwe-footer-b) 100%) !important;
+  -webkit-backdrop-filter: blur(30px) saturate(1.5) brightness(1.025);
+  backdrop-filter: blur(30px) saturate(1.5) brightness(1.025);
+  border-top: 1px solid var(--ncmwe-border-footer);
+  box-shadow: 0 -10px 32px var(--ncmwe-shadow-footer);
+  border-radius: 0 !important;
+}
+
+/* Never paint the layout mask over the wallpaper. */
+html.ncmwe-active .right-container-mask {
+  background: transparent !important;
+  background-color: transparent !important;
+}
+
+/* -------------------------------------------------------------------------
+   Native acrylic surfaces (v1.2.2)
+   NetEase normally fills its sticky song header with an opaque theme colour.
+   Re-materialise it (and other native controls) as frosted tinted glass:
+   a translucent surface colour over a backdrop blur, with a faint accent
+   refraction and a fine specular rim. Everything is gated by ncmwe-active.
+   ------------------------------------------------------------------------- */
+
+/* Sticky song information bar on the song/comment pages. The inline clip-path
+   is kept intact: it is what hides the bar while scrolling. */
+html.ncmwe-active [class*="StyledStickyMask_"] {
+  background:
+    radial-gradient(120% 190% at 8% 0%,
+      rgba(var(--ncmwe-accent-rgb), .22) 0%,
+      rgba(var(--ncmwe-accent-rgb), .07) 36%,
+      rgba(var(--ncmwe-accent-rgb), 0) 64%),
+    linear-gradient(120deg,
+      var(--ncmwe-acrylic-strong) 0%,
+      var(--ncmwe-acrylic-mid) 48%,
+      var(--ncmwe-acrylic-soft) 100%) !important;
+  -webkit-backdrop-filter: blur(24px) saturate(1.62) brightness(1.025);
+  backdrop-filter: blur(24px) saturate(1.62) brightness(1.025);
+  border-bottom: 1px solid var(--ncmwe-acrylic-border);
+  box-shadow: inset 0 1px 0 var(--ncmwe-acrylic-highlight);
+}
+
+/* Global search + the compact in-page playlist search pill. */
+html.ncmwe-active .searchbox.cmd-input-wrapper {
+  background: linear-gradient(135deg, var(--ncmwe-acrylic-search-a) 0%, var(--ncmwe-acrylic-search-b) 100%) !important;
+  -webkit-backdrop-filter: blur(20px) saturate(1.62) brightness(1.035);
+  backdrop-filter: blur(20px) saturate(1.62) brightness(1.035);
+  border: 1px solid var(--ncmwe-acrylic-accent-border) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .28), 0 5px 16px var(--ncmwe-acrylic-shadow);
+  border-radius: 18px !important;
+  transition: background 160ms ease, border-color 160ms ease, box-shadow 160ms ease;
+}
+html.ncmwe-active .searchbox.cmd-input-wrapper::after {
+  background: transparent !important;
+  opacity: 0 !important;
+}
+html.ncmwe-active .search-input.cmd-input-wrapper {
+  background:
+    radial-gradient(120% 180% at 10% 0%, rgba(255, 255, 255, .17) 0%, rgba(255, 255, 255, 0) 62%),
+    linear-gradient(135deg, var(--ncmwe-acrylic-accent-a) 0%, var(--ncmwe-acrylic-accent-b) 100%) !important;
+  -webkit-backdrop-filter: blur(20px) saturate(1.66) brightness(1.035);
+  backdrop-filter: blur(20px) saturate(1.66) brightness(1.035);
+  border: 1px solid var(--ncmwe-acrylic-accent-border) !important;
+  border-radius: 16px !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .30), 0 6px 18px var(--ncmwe-acrylic-shadow);
+  transition: background 160ms ease, border-color 160ms ease, box-shadow 160ms ease;
+}
+html.ncmwe-active .searchbox.cmd-input-wrapper:focus-within,
+html.ncmwe-active .search-input.cmd-input-wrapper:focus-within {
+  border-color: rgba(var(--ncmwe-accent-rgb), .62) !important;
+  box-shadow: inset 0 1px 0 var(--ncmwe-acrylic-highlight), 0 0 0 3px rgba(var(--ncmwe-accent-rgb), .13), 0 8px 22px var(--ncmwe-acrylic-shadow);
+}
+
+/* Neutral secondary buttons: frosted tiles instead of flat grey fills. */
+html.ncmwe-active .cmd-button-surfaceSec {
+  background: linear-gradient(145deg, var(--ncmwe-acrylic-accent-a) 0%, var(--ncmwe-acrylic-accent-b) 100%) !important;
+  -webkit-backdrop-filter: blur(18px) saturate(1.64) brightness(1.035);
+  backdrop-filter: blur(18px) saturate(1.64) brightness(1.035);
+  border: 1px solid var(--ncmwe-acrylic-accent-border) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .30), 0 5px 14px var(--ncmwe-acrylic-shadow);
+  text-shadow: var(--ncmwe-acrylic-text-shadow);
+  transition: filter 150ms ease, box-shadow 150ms ease, background 150ms ease;
+}
+html.ncmwe-active .cmd-button-surfaceSec:hover {
+  background: linear-gradient(145deg, var(--ncmwe-acrylic-accent-a) 0%, var(--ncmwe-acrylic-accent-b) 100%) !important;
+  filter: brightness(1.13) saturate(1.08);
+  box-shadow: inset 0 1px 0 var(--ncmwe-acrylic-highlight), 0 8px 20px var(--ncmwe-acrylic-shadow);
+}
+
+/* -------------------------------------------------------------------------
+   Dark theme. NetEase ships semantic colour tokens as inline custom properties
+   on <html>; remapping them flips typography, icons, active states and native
+   cards without inverting album art, avatars or the captured wallpaper.
+   Surface-derived values come from the user's chosen glass colour.
+   ------------------------------------------------------------------------- */
+html.ncmwe-active[data-ncmwe-theme="dark"] {
+  --colorBlack1: rgba(237, 241, 249, 1) !important;
+  --colorBlack2: rgba(237, 241, 249, .90) !important;
+  --colorBlack3: rgba(237, 241, 249, .82) !important;
+  --colorBlack4: rgba(237, 241, 249, .72) !important;
+  --colorBlack5: rgba(237, 241, 249, .64) !important;
+  --colorBlack6: rgba(237, 241, 249, .55) !important;
+  --colorBlack7: rgba(237, 241, 249, .45) !important;
+  --colorBlack8: rgba(237, 241, 249, .35) !important;
+  --colorBlack9: rgba(237, 241, 249, .24) !important;
+  --colorBlack10: rgba(237, 241, 249, .15) !important;
+  --colorBlack11: rgba(237, 241, 249, .075) !important;
+  --colorBlack12: rgba(237, 241, 249, .035) !important;
+  --colorSidebar1: rgba(237, 241, 249, 1) !important;
+  --colorSidebar2: rgba(237, 241, 249, .78) !important;
+  --colorSidebar3: rgba(237, 241, 249, .64) !important;
+  --colorSidebar4: rgba(237, 241, 249, .45) !important;
+  --colorSidebar5: rgba(237, 241, 249, .14) !important;
+  --colorSidebar6: rgba(237, 241, 249, .09) !important;
+  --colorSidebar7: rgba(237, 241, 249, .045) !important;
+  --colorFunction1: rgba(237, 241, 249, .58) !important;
+  --colorFunction2: var(--ncmwe-native-card) !important;
+  --colorFunction3: var(--ncmwe-native-elevated) !important;
+  --colorFunction4: var(--ncmwe-native-elevated) !important;
+  --colorFunction6: var(--ncmwe-native-elevated) !important;
+  --colorFunction5: rgba(237, 241, 249, .08) !important;
+  --colorFunction7: rgba(237, 241, 249, .80) !important;
+  --colorFunction8: rgba(237, 241, 249, 1) !important;
+  --colorFunction9: rgba(237, 241, 249, .08) !important;
+  --colorFunction10: rgba(237, 241, 249, .13) !important;
+  --colorBackground: rgb(var(--ncmwe-veil-rgb)) !important;
+  --colorBackgroundWhite: var(--ncmwe-native-elevated) !important;
+}
