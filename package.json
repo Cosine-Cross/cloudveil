@@ -2,7 +2,16 @@
   "name": "cloudveil-netease-wallpaper",
   "version": "1.2.2",
   "private": true,
-  "description": "云幕 CloudVeil — 在网易云音乐界面中使用 Wallpaper Engine 动态壁纸的本地插件（WGC + NVENC + 可定制深色外观）",
+  "description": "云幕 CloudVeil — 在网易云音乐界面中使用 Wallpaper Engine 动态壁纸的本地插件（WGC + NVENC + 原生亚克力材质）",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Cosine-Cross/cloudveil.git"
+  },
+  "homepage": "https://github.com/Cosine-Cross/cloudveil#readme",
+  "bugs": {
+    "url": "https://github.com/Cosine-Cross/cloudveil/issues"
+  },
+  "keywords": ["wallpaper-engine", "netease-cloud-music", "acrylic", "nvenc", "windows"],
   "type": "module",
   "main": "src/daemon.mjs",
   "scripts": {

@@ -1,5 +1,7 @@
 # 云幕 CloudVeil v1.2.2
 
+[GitHub 仓库](https://github.com/Cosine-Cross/cloudveil) · [v1.2.2 发布包](https://github.com/Cosine-Cross/cloudveil/releases/tag/v1.2.2)
+
 > 为网易云音乐桌面客户端接入 **Wallpaper Engine 动态壁纸** 的本地插件。  
 > **v1.2 新增：** 深色主题、逐主题独立配色、强调色/遮罩色/玻璃底色定制、五层透明度、实时硬件编码 **NVENC H.264** 与 **Windows Graphics Capture**。  
 > **v1.2.1 修复：** 校正 WGC BGRA → NVENC 的输入通道映射（此前红蓝颠倒，暖色变蓝灰）；深色主题默认遮罩从 62% 降到 34%，新增可调「壁纸鲜活度 / 色彩增强」。两张视频壁纸已逐张对照原片验收。
